@@ -250,3 +250,20 @@ test('OASIS keeps 0.1 nm PATH width precision across a 300 mm wafer-scale coordi
   assert.ok(Math.abs(flat.elements[0].points[0][0] + 150000) <= 1e-9);
   assert.ok(Math.abs(flat.elements[0].points[1][0] - 150000) <= 1e-9);
 });
+
+test('positive PATH width must not round into zero-width linework', () => {
+  const path = {
+    kind: 'path',
+    layer: 2,
+    datatype: 0,
+    width: 0.00002,
+    points: [
+      [0, 0],
+      [10, 0],
+    ],
+  };
+  for (const encode of [serializeGDS, serializeOASIS]) {
+    assert.throws(() => encode([path]), /path width collapses/);
+    assert.doesNotThrow(() => encode([{ ...path, width: 0 }]));
+  }
+});

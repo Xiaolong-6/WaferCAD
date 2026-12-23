@@ -721,13 +721,18 @@ function hasSubgridModelLengths(project) {
           )
             return true;
       for (const annotation of [...(part.implants || []), ...(part.electricalRegions || [])]) {
-        if (changed(annotation.thickness)) return true;
+        if (changed(annotation.thickness) || changed(annotation.depthStart)) return true;
         for (const patch of annotation.patches || [])
           if (
             [patch.z, patch.zMin, patch.zMax].some(changed) ||
             appearanceChanged(patch.surfaceAppearance)
           )
             return true;
+      }
+      // Dopants may stand alone or be linked to an Implant. Rounding just
+      // their interval can erase a real overlap or detach it from its source.
+      for (const dopant of part.dopantRegions || []) {
+        if ([dopant.sourceZ, dopant.depthStartUm, dopant.depthEndUm].some(changed)) return true;
       }
     }
     return false;

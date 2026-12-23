@@ -164,3 +164,97 @@ test('a File mask path below the physical buffer tolerance cannot enable Invert'
   });
   assert.deepEqual(selection.operationAreaGeometry('invert'), []);
 });
+
+test('circular Mask ROI keeps small interior features and clips edge crossings consistently in selection, export and Worker', async () => {
+  const { collectMaskExportElements } = await import('../layout-export.js');
+  const { pointInMulti } = await import('../vector-geometry.js');
+  const roi = { type: 'circle', c: [0, 0], r: 1000 };
+  const ring = maskRoiWorldGeometry(roi)[0][0];
+  assert.ok(ring.length <= 4097);
+  assert.ok(1000 * (1 - Math.cos(Math.PI / (ring.length - 1))) <= 0.001);
+  const feature = polygon(999.0648, 32.706, 0.1);
+  const model = createModel({ shape: 'rect', width: 3000, height: 3000, thickness: 5 });
+  const maskTransform = { x: 0, y: 0, scale: 1, rotation: 0 };
+  for (const elements of [[feature], [feature, polygon(0, 0), polygon(1000, 0, 1)]]) {
+    const state = {
+      layout: { elements },
+      model,
+      maskRoi: roi,
+      maskTransform,
+      maskSourceMode: 'file',
+    };
+    const selected = createSelectionGeometry({
+      getState: () => state,
+      selectedElement: () => true,
+      maskPoint: (p) => p,
+    }).operationAreaGeometry('mask');
+    const exported = collectMaskExportElements(state).elements.map((e) => [e.points]);
+    const task = await maskWorker(model, elements, roi, 'mask');
+    assert.equal(task.result.changed, true);
+    const added = task.model.regions.filter((r) => r.stack.length > 1).flatMap((r) => r.geom);
+    for (const geometry of [selected, exported, added]) {
+      assert.ok(pointInMulti([999.0648, 32.706], geometry));
+      assert.equal(pointInMulti([0, 0], geometry), elements.length === 3);
+      assert.equal(pointInMulti([999.8, 0], geometry), elements.length === 3);
+      assert.equal(pointInMulti([1000.2, 0], geometry), false);
+    }
+  }
+});
+
+test('Invert outside the base exposes and processes the whole face, empty source stays empty', async () => {
+  const elements = [polygon(2000, 0)];
+  const { model, selection } = makeSelection({ elements, roi: null });
+  const details = {};
+  samePhysicalArea(
+    selection.operationAreaGeometry('invert', details),
+    model.boundary,
+    'off-base inversion',
+  );
+  assert.equal(details.invertCoveredWholeFace, true);
+  const task = await maskWorker(model, elements, null, 'invert');
+  assert.equal(task.result.invertCoveredWholeFace, true);
+  assert.equal(task.model.regions.length, 1);
+  assert.equal(task.model.regions[0].stack.length, 2);
+  samePhysicalArea(task.model.regions[0].geom, model.boundary, 'Worker coverage');
+  assert.deepEqual(
+    makeSelection({ elements: [], roi: null }).selection.operationAreaGeometry('invert'),
+    [],
+  );
+  assert.equal((await maskWorker(model, [], null, 'invert')).result.changed, false);
+});
+
+// Only bootstrap and transport are adapted to Node. Exercise the same
+// selection logic and validation as the browser's production Worker.
+async function maskWorker(model, elements, maskRoi, mode) {
+  let final;
+  const previous = globalThis.self;
+  const worker = (globalThis.self = {
+    location: new URL('../process-worker.js', import.meta.url),
+    importScripts() {},
+    postMessage(value) {
+      if (value.type !== 'progress') final = value;
+    },
+  });
+  try {
+    await import('../process-worker.js?mask-test=' + ++maskWorkerId);
+    await worker.onmessage({
+      data: {
+        id: 1,
+        model: structuredClone(model),
+        params: { type: 'add', growth: 'direct', thickness: 1, face: 'front', name: 'Probe' },
+        areaRequest: {
+          mode,
+          maskSourceMode: 'file',
+          maskTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
+          maskRoi,
+          elements,
+        },
+      },
+    });
+    assert.equal(final.type, 'done', final.message);
+    return final;
+  } finally {
+    globalThis.self = previous;
+  }
+}
+let maskWorkerId = 0;

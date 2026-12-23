@@ -180,3 +180,24 @@ test('lightweight view state round-trips without structural geometry', () => {
   assert.equal(target.model, originalModel);
   assert.equal(target.layout.elements, originalElements);
 });
+
+test('Section-only navigation persists lightweight framing and normalizes untrusted bounds', () => {
+  const project = projectFixture();
+  const before = identity(project);
+  const target = projectFixture();
+  project.display.sectionViewport = { zoom: 2.5, panX: 20, panY: -8 };
+  assert.ok(workspaceStructuralIdentityEqual(before, identity(project)));
+  const view = extractWorkspaceViewState(project);
+  applyWorkspaceViewState(target, view);
+  assert.deepEqual(target.display.sectionViewport, project.display.sectionViewport);
+  view.display.sectionViewport = { zoom: 0, panX: 2e8, panY: 'invalid' };
+  applyWorkspaceViewState(target, view);
+  assert.deepEqual(target.display.sectionViewport, { zoom: 0.25, panX: 100000, panY: 0 });
+  delete view.display.sectionViewport;
+  applyWorkspaceViewState(target, view);
+  assert.equal(
+    target.display.sectionViewport.zoom,
+    0.25,
+    'Legacy records leave saved framing intact',
+  );
+});

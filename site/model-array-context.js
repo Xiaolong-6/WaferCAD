@@ -1,3 +1,4 @@
+import { maskPathGeometry } from './mask-path.js';
 import { queryMaskInstances } from './mask-instance-index.js';
 import {
   arrayParts,
@@ -10,7 +11,7 @@ import {
   translatedStack,
   translatedAppearance,
 } from './model-array.js';
-import { unionGeometries, intersection, difference, bufferPolyline } from './vector-geometry.js';
+import { unionGeometries, intersection, difference } from './vector-geometry.js';
 
 // Bounded temporary kernel inputs. These are derived working sets, never a
 // second persisted geometry. Joining equal stacks removes artificial cell walls.
@@ -27,7 +28,13 @@ export function neighborhoodKey(part, parts) {
   return JSON.stringify(parts.map((p) => [p.templateId, p.x - part.x, p.y - part.y]));
 }
 const maskTemplateGeometries = new WeakMap();
-export function localGeometry(geometry, part, domain, polygonBoundsCache = new WeakMap()) {
+export function localGeometry(
+  geometry,
+  part,
+  domain,
+  polygonBoundsCache = new WeakMap(),
+  maskParts = [part],
+) {
   if (geometry.arrayMaskQuery) {
     const { index, mode, limiter, boundary, processGridUm, templateGeometry } =
       geometry.arrayMaskQuery;
@@ -36,7 +43,16 @@ export function localGeometry(geometry, part, domain, polygonBoundsCache = new W
     const localDomain = translateGeometry(worldDomain, -part.x, -part.y);
     let selected = [];
     if (templateGeometry) {
-      selected = part.role === 'background' ? [] : intersection(templateGeometry, localDomain);
+      // Use the same neighborhood for mask seeds and material. A release
+      // originating in another cell may enter this one, even a background cell.
+      const repeats = [];
+      for (const owner of maskParts) {
+        if (owner.role === 'background' || !boundsOverlap(owner.bounds, bounds)) continue;
+        const seed = intersection(templateGeometry, owner.model.boundary);
+        if (!seed.length) continue;
+        repeats.push(translateGeometry(seed, owner.x - part.x, owner.y - part.y));
+      }
+      selected = unionGeometries(repeats);
     } else if (index) {
       const geoms = [];
       for (const instance of queryMaskInstances(index, bounds)) {
@@ -46,7 +62,7 @@ export function localGeometry(geometry, part, domain, polygonBoundsCache = new W
           geom =
             template.kind === 'polygon'
               ? [[template.points]]
-              : bufferPolyline(template.points, template.width / 2, 28, false);
+              : maskPathGeometry(template.points, template.width, template.pathType);
           maskTemplateGeometries.set(template, geom);
         }
         const [dx, dy] = translateGeometry(

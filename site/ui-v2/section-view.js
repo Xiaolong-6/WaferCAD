@@ -287,6 +287,7 @@ export function createSectionView({ store, main, workstation }) {
   });
   const viewport = (value) => {
     state.sectionViewport = normalizeSectionViewport(value);
+    workstation.changed('section');
     render();
   };
   const zoomAt = (factor, x, y) => {

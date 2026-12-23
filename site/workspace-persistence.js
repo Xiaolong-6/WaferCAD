@@ -90,19 +90,12 @@ function openDatabase() {
   });
 }
 
-async function pruneRecoveryPoints(database, keep = MAX_RECOVERY_POINTS) {
-  const transaction = database.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
-  const payloadStore = transaction.objectStore(STORE_NAME);
-  const metadataStore = transaction.objectStore(META_STORE_NAME);
-  const records = await requestResult(metadataStore.getAll());
-  const recoveries = records
-    .filter((record) => String(record?.key || '').startsWith(RECOVERY_PREFIX))
-    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-  for (const record of recoveries.slice(Math.max(0, keep))) {
-    payloadStore.delete(record.key);
-    metadataStore.delete(record.key);
-  }
-  await transactionDone(transaction);
+function recoveryRecords(records) {
+  return records.filter((record) => String(record?.key || '').startsWith(RECOVERY_PREFIX));
+}
+
+function requireWriter(canCommit) {
+  if (!canCommit()) throw new Error('Another tab took over local autosave.');
 }
 
 // Keep strict packing off the UI thread. Each request owns its worker and a
@@ -162,22 +155,44 @@ export async function saveWorkspaceState(project, metadata = {}, { canCommit = (
   }
 }
 
-export async function createWorkspaceRecoveryCheckpoint(project, metadata = {}) {
+export async function createWorkspaceRecoveryCheckpoint(
+  project,
+  metadata = {},
+  { protectedKey = null, canCommit = () => true } = {},
+) {
   const preparedProject = await prepareWorkspaceStorage(project);
+  requireWriter(canCommit);
   const database = await openDatabase();
   try {
+    // Atomically insert the new point and evict only unprotected older points.
+    // The chosen Restore target must survive even a later current-write failure.
+    const transaction = database.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
+    const payloadStore = transaction.objectStore(STORE_NAME);
+    const metadataStore = transaction.objectStore(META_STORE_NAME);
+    const existing = recoveryRecords(await requestResult(metadataStore.getAll()));
+    if (protectedKey && !existing.some(({ key }) => key === protectedKey))
+      throw new Error('Recovery checkpoint is unavailable.');
+    requireWriter(canCommit);
     const updatedAt = new Date().toISOString();
     const key = `${RECOVERY_PREFIX}${updatedAt}:${Math.random().toString(36).slice(2, 8)}`;
-    const transaction = database.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
-    transaction.objectStore(STORE_NAME).put({
-      key,
-      project: preparedProject,
-    });
-    transaction
-      .objectStore(META_STORE_NAME)
-      .put(metadataRecord(key, preparedProject, metadata, updatedAt));
+    const oldest = existing
+      .filter((record) => record.key !== protectedKey)
+      .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
+    try {
+      payloadStore.put({ key, project: preparedProject });
+      metadataStore.put(metadataRecord(key, preparedProject, metadata, updatedAt));
+      for (const record of oldest.slice(
+        0,
+        Math.max(0, existing.length + 1 - MAX_RECOVERY_POINTS),
+      )) {
+        payloadStore.delete(record.key);
+        metadataStore.delete(record.key);
+      }
+    } catch (error) {
+      transaction.abort();
+      throw error;
+    }
     await transactionDone(transaction);
-    await pruneRecoveryPoints(database);
     return key;
   } finally {
     database.close();
@@ -228,22 +243,36 @@ export async function loadWorkspaceRecoveryPoint(key) {
   }
 }
 
-export async function clearWorkspaceRecoveryPoints() {
+export async function clearWorkspaceRecoveryPoints({
+  canCommit = () => true,
+  expectedKeys = null,
+} = {}) {
   const database = await openDatabase();
   try {
     const transaction = database.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
     const payloadStore = transaction.objectStore(STORE_NAME);
     const metadataStore = transaction.objectStore(META_STORE_NAME);
-    const records = await requestResult(metadataStore.getAll());
-    let removed = 0;
-    for (const record of records) {
-      if (!String(record?.key || '').startsWith(RECOVERY_PREFIX)) continue;
-      payloadStore.delete(record.key);
-      metadataStore.delete(record.key);
-      removed++;
+    const records = recoveryRecords(await requestResult(metadataStore.getAll()));
+    // Check inside the same read/write transaction, immediately before deletion.
+    requireWriter(canCommit);
+    if (
+      expectedKeys &&
+      (expectedKeys.length !== records.length ||
+        records.some(({ key }) => !expectedKeys.includes(key)))
+    ) {
+      throw new Error('Recovery points changed. Review the refreshed list and confirm again.');
+    }
+    try {
+      for (const record of records) {
+        payloadStore.delete(record.key);
+        metadataStore.delete(record.key);
+      }
+    } catch (error) {
+      transaction.abort();
+      throw error;
     }
     await transactionDone(transaction);
-    return removed;
+    return records.length;
   } finally {
     database.close();
   }

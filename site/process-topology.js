@@ -7,6 +7,7 @@ import {
   isEmpty,
   lineIntervalsInMulti,
   multiBounds,
+  pointInMulti,
   unionGeometries,
 } from './vector-geometry.js';
 import {
@@ -1103,7 +1104,38 @@ function packDisjointBands(bands, maxBatchSize = 8) {
   return batches.map((batch) => batch.geom);
 }
 
-export function conformalBoundaryBands(geom, amount, clip = null) {
+// A masked wall must be physically exposed inside this very opening. Clip
+// the original edges before buffering: clipping the source polygon first
+// would manufacture edges along the mask boundary.
+function exposedEdgeChains(chains, window) {
+  const out = [];
+  for (const { points, closed } of chains) {
+    const path = closed ? [...points, points[0]] : points;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1],
+        b = path[i];
+      const dx = b[0] - a[0],
+        dy = b[1] - a[1];
+      const length = Math.hypot(dx, dy);
+      if (length <= TOPOLOGY_EPSILON_UM) continue;
+      const at = (t) => [a[0] + dx * t, a[1] + dy * t];
+      for (const [t0, t1] of lineIntervalsInMulti(a, b, window)) {
+        // A mask edge coincident with the wall leaves one side covered.
+        const [x, y] = at((t0 + t1) / 2);
+        const offset = TOPOLOGY_EPSILON_UM / length;
+        if (
+          !pointInMulti([x - dy * offset, y + dx * offset], window) ||
+          !pointInMulti([x + dy * offset, y - dx * offset], window)
+        )
+          continue;
+        out.push({ points: [at(t0), at(t1)], closed: false });
+      }
+    }
+  }
+  return out;
+}
+
+export function conformalBoundaryBands(geom, amount, clip = null, { restrictEdges = false } = {}) {
   const distance = Math.max(0, Number(amount) || 0),
     bands = [];
   if (!(distance > TOPOLOGY_EPSILON_UM)) return bands;
@@ -1113,7 +1145,9 @@ export function conformalBoundaryBands(geom, amount, clip = null) {
     : index.rings
         .filter(({ ring }) => ring.length >= 4)
         .map(({ ring }) => ({ points: ring.slice(0, -1), closed: true }));
-  for (const { points, closed } of chains) {
+  for (const { points, closed } of restrictEdges && clip
+    ? exposedEdgeChains(chains, clip)
+    : chains) {
     if (points.length < 2) continue;
     try {
       const band = bufferPolyline(points, distance, 32, closed);

@@ -326,3 +326,37 @@ test('Conformal Extend joins top, sidewall and low film with finite contacts in 
     );
   }
 });
+
+test('only an opening crossing the local step can produce a masked conformal sidewall', async () => {
+  const { unionGeometries } = await import('../vector-geometry.js');
+  for (const face of ['front', 'back']) {
+    const near = rectMulti(0.5, 2, 0.5, 0);
+    const remote = rectMulti(1, 1, -7, 0);
+    for (const [area, wall] of [
+      [near, false],
+      [unionGeometries([near, remote]), false],
+      [unionGeometries([near, rectMulti(1, 2, 0, 5)]), false],
+      [rectMulti(2, 2), true],
+    ]) {
+      const model = createModel({ shape: 'rect', width: 20, height: 20, thickness: 10 });
+      const raised = applyOperation(model, {
+        type: 'add',
+        face,
+        thickness: 2,
+        area: rectMulti(10, 20, -5, 0),
+      });
+      assert.equal(raised.changed, true);
+      const coat = applyOperation(model, {
+        type: 'add',
+        face,
+        thickness: 1,
+        area,
+        growth: 'conformal',
+      });
+      assert.equal(coat.changed, true, coat.error);
+      const film = regionAt(model, [0.5, 0]).stack.find((s) => s.layerId === coat.layerId);
+      assert.equal(film.z1 - film.z0, wall ? 3 : 1);
+      assert.equal(film.role === 'conformal-sidewall', wall);
+    }
+  }
+});

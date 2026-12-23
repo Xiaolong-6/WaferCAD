@@ -113,16 +113,22 @@ Horizontal 3D caps are created only where adjacent slab footprints differ. Inter
 
 The current Conformal Deposit/Extend contract is:
 
-1. classify and heal numerical coverage cracks;
-2. preserve the true-void domain from before coating;
-3. coat selected exposed horizontal faces;
-4. re-read the newly coated source faces;
-5. build local XY edge bands using the requested physical coating thickness;
-6. classify each band into `material-wall` / `void-wall`;
-7. apply sidewall material only to those targets;
-8. remove consumed void-wall bands from the remaining void domain so source levels cannot overlap.
+1. Classify and heal numerical coverage cracks.
+2. Preserve the verified XY voids before coating, including small through-holes on a large wafer. The global substrate area cannot establish local coverage.
+3. Record the original exposed faces and their physical edges for each connected opening.
+4. Coat the selected horizontal faces.
+5. Buffer the portion of each original edge exposed inside the same opening by the physical coating thickness. Clip the result to that opening.
+6. Classify each band as a `material-wall` or `void-wall` target.
+7. Apply sidewall material only to those targets.
+8. Remove consumed void-wall bands from the remaining void domain so source levels cannot overlap.
 
 Deposit creates a new layer ID. Extend reuses the selected exposed layer ID. Both share the same topology-driven Conformal kernel.
+
+## Array boundaries and section length
+
+A partial Lift-off checks the stacks immediately across instance boundaries before committing any replacement. A continuous film that crosses the selected boundary causes the entire operation to fail. For lateral processes, the local mask includes the repeated Draw openings of neighboring device cells within reach. A background cell contributes no repeated opening, but a release seeded in an adjacent device can still reach it.
+
+Section intersection and annotation merging use a physical distance tolerance converted to the A–B parameter, with a floating-point floor. Extending the same cut across the wafer must preserve narrow features and annotation bands.
 
 ## Invariants
 

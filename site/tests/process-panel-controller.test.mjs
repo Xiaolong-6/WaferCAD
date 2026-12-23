@@ -127,7 +127,8 @@ function controllerForTask(
       },
     },
     saveHistory: () => events.push('save-history'),
-    getHistoricalStepEdit: () => (historicalEdit ? { stepId: 'legacy-step' } : null),
+    getHistoricalStepEdit: () =>
+      historicalEdit === true ? { stepId: 'legacy-step' } : historicalEdit || null,
     beforeApply: async () => {
       events.push('prepare-variant');
       return { createVariant: true };
@@ -1031,4 +1032,67 @@ test('Whole-face Array Apply skips unused Mask instance-index preparation', asyn
   await controller.applyOperation();
   assert.equal(Object.hasOwn(request, 'maskIndex'), false);
   assert.deepEqual(request.elements, []);
+});
+
+test('Apply, edit and replay pin array repetition, file grid and explicit empty ROI to the step', async () => {
+  for (const [source, options, expected] of [
+    ['draw', { canonicalArrayRepeatDrawMask: true }, { arrayRepeatDrawMask: true }],
+    ['file', { canonicalProcessGridUm: 0.0001 }, { processGridUm: 0.0001 }],
+    ['draw', {}, {}],
+  ]) {
+    const recorded = [],
+      requests = [];
+    const task = (model, _workerModel, _params, _label, request) => {
+      requests.push(structuredClone(request));
+      return {
+        result: { changed: true, layerId: 'layer-1' },
+        model: {
+          ...model,
+          revision: model.revision + 1,
+          processRevision: model.processRevision + 1,
+        },
+      };
+    };
+    const controller = controllerForTask(task, [], { recorded });
+    controller.__root.getElementById('operationArea').value = 'mask';
+    const state = controller.__getMaskState();
+    state.maskSourceMode = source;
+    state.drawMask.shapes.push({ type: 'rect', a: [-1, -1], b: [1, 1] });
+    state.layout.elements.push({
+      sourceCell: 'TOP',
+      kind: 'path',
+      pathType: 2,
+      layer: 7,
+      datatype: 0,
+      points: [
+        [0, 0],
+        [1, 1],
+      ],
+      width: 0.1,
+    });
+    await controller.applyOperation(options);
+    const operation = structuredClone(recorded[0]);
+    assert.deepEqual(operation.replay.maskContext, operation.maskContext);
+    const editor = controllerForTask(task, [], {
+      historicalEdit: { maskContext: operation.maskContext },
+    });
+    Object.assign(editor.__getMaskState(), structuredClone(state));
+    editor.__root.getElementById('operationArea').value = 'mask';
+    await editor.applyOperation();
+    state.maskRoi = { type: 'circle', c: [100, 100], r: 1 };
+    const result = await controller.replayOperations([{ operation, state }]);
+    assert.deepEqual(result, { ok: true, completed: 1 });
+    assert.equal(requests.length, 3);
+    for (const request of requests) {
+      assert.equal(request.arrayRepeatDrawMask, expected.arrayRepeatDrawMask);
+      assert.equal(request.processGridUm, expected.processGridUm);
+      assert.equal(request.maskRoi, null);
+      if (source === 'file') assert.equal(request.elements[0].pathType, 2);
+    }
+    operation.replay.maskContext.processGridUm = 0.1;
+    const rejected = await controller.replayOperations([{ operation, state }]);
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error, /process grid/);
+    assert.equal(requests.length, 3);
+  }
 });

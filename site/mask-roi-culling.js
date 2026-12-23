@@ -83,7 +83,10 @@ export function maskElementMayIntersectRoi(element, roiBounds, scale = 1) {
       : 0;
   // The world-space segment bands overlap their round end caps slightly.
   // Include that extension in mask-local coordinates before rejecting a path.
-  const margin = radius ? radius + Math.max((EPS * 10) / Math.abs(scale), radius * 1e-6) : 0;
+  const margin = radius
+    ? radius * (element.pathType === 2 ? Math.SQRT2 : 1) +
+      Math.max((EPS * 10) / Math.abs(scale), radius * 1e-6)
+    : 0;
   return overlap(pointBounds(element?.points, margin), roiBounds);
 }
 

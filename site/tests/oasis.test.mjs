@@ -80,6 +80,9 @@ function syntheticOasis() {
     sint(20000),
     sint(0),
     uint(2),
+    uint(252),
+    new Uint8Array(252),
+    uint(0),
   );
 }
 
@@ -134,6 +137,9 @@ test('OASIS parser expands raw-deflate CBLOCK geometry', async () => {
     uint(compressed.length),
     compressed,
     uint(2),
+    uint(252),
+    new Uint8Array(252),
+    uint(0),
   );
 
   const parsed = await parseOAS(input.buffer);
@@ -168,6 +174,9 @@ test('OASIS LAYERNAME singular intervals do not desynchronize following records'
     sint(0),
     sint(0),
     uint(2),
+    uint(252),
+    new Uint8Array(252),
+    uint(0),
   );
 
   const parsed = await parseOAS(input.buffer);
@@ -196,6 +205,9 @@ test('OASIS g-delta directions decode southwest and southeast correctly', async 
     sint(10000),
     sint(10000),
     uint(2),
+    uint(252),
+    new Uint8Array(252),
+    uint(0),
   );
 
   const parsed = await parseOAS(input.buffer);
@@ -235,10 +247,21 @@ test('OASIS CBLOCK rejects expansion beyond the declared uncompressed size', asy
     uint(compressed.length),
     compressed,
     uint(2),
+    uint(252),
+    new Uint8Array(252),
+    uint(0),
   );
 
   await assert.rejects(
     () => parseOAS(input.buffer),
     /expanded beyond its declared size|CBLOCK size mismatch/,
   );
+});
+
+test('OASIS rejects missing or partial END records after complete geometry', async () => {
+  const full = syntheticOasis();
+  for (const missing of [256, 255, 1]) {
+    const cut = full.slice(0, -missing);
+    await assert.rejects(parseLayoutFile(cut.buffer, 'partial.oas'), /END record/);
+  }
 });

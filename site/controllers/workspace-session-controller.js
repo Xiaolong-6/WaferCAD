@@ -192,11 +192,17 @@ export function createWorkspaceSessionController({
       windowRef?.clearInterval?.(timer);
       timer = null;
     }
+    relinquish(false);
+  }
+
+  // A failed provisional takeover must leave the session able to retry.
+  function relinquish(notify = true) {
     const lease = currentLease();
     try {
       if (lease?.tabId === resolvedTabId) storage?.removeItem?.(LEASE_KEY);
     } catch {}
     writable = false;
+    if (notify) emit();
   }
 
   function handleStorage(event) {
@@ -225,6 +231,7 @@ export function createWorkspaceSessionController({
     start,
     stop,
     takeOver,
+    relinquish,
     canWrite: () => writable,
     hasWriteLease,
     tabId: resolvedTabId,

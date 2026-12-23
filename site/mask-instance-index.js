@@ -28,15 +28,20 @@ export function compileMaskInstanceIndex(elements, transform = {}) {
       local = points;
     }
     const width = e.kind === 'path' ? e.width * Math.abs(Number(transform.scale) || 1) : 0;
-    const key = JSON.stringify([e.kind, width, local]);
+    const key = JSON.stringify([e.kind, width, e.pathType, local]);
     let templateId = keys.get(key);
     if (templateId === undefined) {
       templateId = templates.length;
-      templates.push({ kind: e.kind, width, points: local });
+      templates.push({
+        kind: e.kind,
+        width,
+        points: local,
+        ...(e.pathType == null ? {} : { pathType: e.pathType }),
+      });
       keys.set(key, templateId);
     }
     const b = geometryBounds([[points]]),
-      margin = width / 2;
+      margin = (width / 2) * (e.pathType === 2 ? Math.SQRT2 : 1);
     instances.push({
       templateId,
       x,

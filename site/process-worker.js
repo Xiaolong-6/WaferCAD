@@ -17,7 +17,7 @@ function modules() {
       import(versioned('./vector-geometry.js')),
       import(versioned('./draw-mask-geometry.js')),
       import(versioned('./mask-roi-geometry.js')),
-      import(versioned('./mask-roi-culling.js')),
+      import(versioned('./selection-geometry.js')),
       import(versioned('./advanced-process-operations.js')),
       import(versioned('./project-schema.js')),
       import(versioned('./model-array-process.js')),
@@ -31,7 +31,7 @@ function modules() {
         vectorApi,
         drawApi,
         maskRoiApi,
-        maskCullingApi,
+        selectionApi,
         advancedApi,
         projectSchema,
         arrayProcess,
@@ -44,7 +44,7 @@ function modules() {
         vectorApi,
         drawApi,
         maskRoiApi,
-        maskCullingApi,
+        selectionApi,
         advancedApi,
         projectSchema,
         arrayProcess,
@@ -57,39 +57,6 @@ function modules() {
   return modulesPromise;
 }
 
-function maskPoint(point, transform) {
-  const a = ((Number(transform?.rotation) || 0) * Math.PI) / 180,
-    c = Math.cos(a),
-    s = Math.sin(a),
-    scale = Number(transform?.scale) || 1,
-    sx = Number(point[0]) * scale,
-    sy = Number(point[1]) * scale;
-  return [
-    sx * c - sy * s + (Number(transform?.x) || 0),
-    sx * s + sy * c + (Number(transform?.y) || 0),
-  ];
-}
-
-function fileMaskGeometry(elements, transform, vectorApi) {
-  const geoms = [];
-  for (const element of elements || []) {
-    if (!Array.isArray(element.points) || element.points.length < 2) continue;
-    if (element.kind === 'polygon') {
-      geoms.push([[element.points.map((point) => maskPoint(point, transform))]]);
-    } else if (element.kind === 'path' && Number(element.width) > 0) {
-      geoms.push(
-        vectorApi.bufferPolyline(
-          element.points.map((point) => maskPoint(point, transform)),
-          (Number(element.width) * Math.abs(Number(transform?.scale) || 1)) / 2,
-          28,
-          false,
-        ),
-      );
-    }
-  }
-  return vectorApi.unionGeometries(geoms);
-}
-
 function processArea(
   model,
   request,
@@ -97,9 +64,10 @@ function processArea(
   vectorApi,
   drawApi,
   maskRoiApi,
-  maskCullingApi,
+  selectionApi,
   arrayApi,
   maskIndexApi,
+  details,
 ) {
   const mode = request?.mode || 'full';
   const fileArray = arrayApi.isArrayModel(model) && request?.maskSourceMode === 'file';
@@ -107,14 +75,30 @@ function processArea(
     arrayApi.isArrayModel(model) &&
     request?.maskSourceMode === 'draw' &&
     request?.arrayRepeatDrawMask === true;
-  const roiTransform =
-      request?.maskSourceMode === 'draw'
-        ? { x: 0, y: 0, scale: 1, rotation: 0 }
-        : request?.maskTransform,
-    limiter = request?.maskRoi
-      ? maskRoiApi.maskRoiWorldGeometry(request.maskRoi, roiTransform, 96)
-      : null,
-    localRoiBounds = request?.maskRoi ? maskCullingApi.maskRoiLocalBounds(request.maskRoi) : null;
+  // Ordinary masks share all selection, clipping and inversion logic with
+  // the exposed-material menu. Array queries retain their deferred path.
+  if (!fileArray && !repeatedDraw && mode !== 'full') {
+    const state = {
+      model,
+      layout: { elements: request?.elements || [] },
+      maskSourceMode: request?.maskSourceMode || 'file',
+      maskTransform: request?.maskTransform || { scale: 1 },
+      maskRoi: request?.maskRoi,
+      maskHasArea: request?.maskHasArea,
+      drawMask: request?.drawMask,
+    };
+    return selectionApi
+      .createSelectionGeometry({
+        getState: () => state,
+        selectedElement: () => true,
+        maskPoint: (p) => maskRoiApi.maskLocalToWorld(p, state.maskTransform),
+      })
+      .operationAreaGeometry(mode, details);
+  }
+  const roiTransform = request?.maskSourceMode === 'draw' ? {} : request?.maskTransform;
+  const limiter = request?.maskRoi
+    ? maskRoiApi.maskRoiWorldGeometry(request.maskRoi, roiTransform)
+    : null;
 
   // Reuse the exact single-cell Draw Mask within each physical array
   // instance, avoiding both redundant geometry and File Mask re-rounding.
@@ -155,44 +139,7 @@ function processArea(
     );
   }
 
-  let area;
-  if (mode === 'full') {
-    area = modelApi.fullFaceGeometry(model);
-  } else {
-    // Cull source shapes before buffering or globally unioning them. The ROI
-    // is defined in the same mask-local frame as File elements; the shared
-    // alignment transform is applied only to retained elements.
-    const draw = request?.maskSourceMode === 'draw';
-    const all = draw ? request?.drawMask?.shapes || [] : request?.elements || [];
-    const scale = Number(request?.maskTransform?.scale) || 1;
-    const hasMaskArea =
-      request?.maskHasArea ??
-      (draw
-        ? all.some((shape) => Boolean(drawApi.normalizeDrawShape(shape)))
-        : all.some((element) => maskCullingApi.maskElementMayDefineArea(element, scale)));
-    if (!hasMaskArea) return [];
-    const nearby = localRoiBounds
-      ? all.filter((shape) =>
-          draw
-            ? maskCullingApi.drawShapeMayIntersectRoi(shape, localRoiBounds)
-            : maskCullingApi.maskElementMayIntersectRoi(shape, localRoiBounds, scale),
-        )
-      : all;
-    const selected = nearby.length
-      ? draw
-        ? drawApi.drawMaskGeometry({ ...request.drawMask, shapes: nearby })
-        : fileMaskGeometry(nearby, request?.maskTransform, vectorApi)
-      : [];
-    if (vectorApi.isEmpty(selected)) {
-      // Invert an existing but out-of-ROI Mask against the ROI domain.
-      // An actually empty source Mask still rejects both mask and invert.
-      if (mode !== 'invert' || !localRoiBounds) return [];
-      area = modelApi.fullFaceGeometry(model);
-    } else {
-      const clipped = vectorApi.intersection(selected, model.boundary);
-      area = mode === 'invert' ? vectorApi.difference(model.boundary, clipped) : clipped;
-    }
-  }
+  const area = modelApi.fullFaceGeometry(model);
   return limiter ? vectorApi.intersection(area, limiter) : area;
 }
 
@@ -207,7 +154,7 @@ self.onmessage = async (event) => {
       vectorApi,
       drawApi,
       maskRoiApi,
-      maskCullingApi,
+      selectionApi,
       advancedApi,
       projectSchema,
       arrayProcess,
@@ -216,6 +163,7 @@ self.onmessage = async (event) => {
       boundaryIndexApi,
     } = await modules();
     self.postMessage({ id, type: 'progress', stage: 'Preparing process area…' });
+    const details = {};
     const area = processArea(
       model,
       areaRequest,
@@ -223,9 +171,10 @@ self.onmessage = async (event) => {
       vectorApi,
       drawApi,
       maskRoiApi,
-      maskCullingApi,
+      selectionApi,
       arrayApi,
       maskIndexApi,
+      details,
     );
     if (vectorApi.isEmpty(area)) {
       self.postMessage({
@@ -272,6 +221,7 @@ self.onmessage = async (event) => {
           : apply(candidate, localParams),
     );
     if (result?.changed) {
+      if (details.invertCoveredWholeFace) result.invertCoveredWholeFace = true;
       self.postMessage({ id, type: 'progress', stage: 'Validating process geometry…' });
       try {
         projectSchema.validateProcessModel(nextModel);

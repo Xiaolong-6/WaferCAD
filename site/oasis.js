@@ -515,6 +515,8 @@ function newModal() {
     width: null,
     height: null,
     halfWidth: null,
+    startExtension: 0,
+    endExtension: 0,
     pointList: null,
     radius: null,
     ctrapezoidType: null,
@@ -708,6 +710,8 @@ export async function parseOAS(arrayBuffer) {
 
         if (id === 2) {
           if (nested) throw new Error('END is not valid inside a compressed block.');
+          if (input.pos - recordOffset + input.remaining !== 256)
+            throw Error('Missing or truncated 256-byte OASIS END record.');
           return true;
         }
 
@@ -944,8 +948,12 @@ export async function parseOAS(arrayBuffer) {
 
           if (info & 0x80) {
             const scheme = input.byte();
-            if ((scheme & 0x03) === 3) input.sint();
-            if (((scheme >> 2) & 0x03) === 3) input.sint();
+            // Each end can reuse its prior extension, be flush, extend by
+            // the current half-width, or carry a signed explicit distance.
+            const extension = (code, previous) =>
+              code === 0 ? previous : code === 1 ? 0 : code === 2 ? 'half' : input.sint();
+            modal.startExtension = extension((scheme >> 2) & 3, modal.startExtension);
+            modal.endExtension = extension(scheme & 3, modal.endExtension);
           }
 
           if (info & 0x20) modal.pointList = readPointList(input, false);
@@ -967,10 +975,18 @@ export async function parseOAS(arrayBuffer) {
             requireModal(modal.pointList, 'point-list'),
           ).map(([x, y]) => [x * scale, y * scale]);
 
+          const half = requireModal(modal.halfWidth, 'half-width');
+          const start = modal.startExtension === 'half' ? half : modal.startExtension;
+          const end = modal.endExtension === 'half' ? half : modal.endExtension;
+          const pathType = !start && !end ? 0 : start === half && end === half ? 2 : 4;
           addRepeated(
             cell,
             (dx, dy) => ({
               kind: 'path',
+              pathType,
+              ...(pathType === 4
+                ? { beginExtension: start * scale, endExtension: end * scale }
+                : {}),
               layer,
               datatype,
               width: requireModal(modal.halfWidth, 'half-width') * 2 * scale,
@@ -1178,7 +1194,7 @@ export async function parseOAS(arrayBuffer) {
     return false;
   }
 
-  await parseRecords(reader);
+  if (!(await parseRecords(reader))) throw Error('Truncated OASIS file: missing END record.');
   if (unit == null) throw new Error('OASIS START record was not found.');
 
   for (const ref of referencedCellNameIds) {

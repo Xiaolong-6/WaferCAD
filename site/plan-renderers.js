@@ -183,8 +183,12 @@ export function createPlanRenderers({
         i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]);
       });
       ctx.strokeStyle = selected ? layerColor(key, 0.95) : '#aab3bd';
+      ctx.save();
+      ctx.lineCap = e.pathType === 0 ? 'butt' : e.pathType === 2 ? 'square' : 'round';
+      ctx.lineJoin = 'round';
       ctx.lineWidth = Math.max(0.8, e.width * maskTransform.scale * v.s);
       ctx.stroke();
+      ctx.restore();
     }
   }
   function drawRoi(ctx, v, back = false, colors) {
@@ -574,7 +578,10 @@ export function createPlanRenderers({
         const padY = Math.ceil(h * 0.5);
         const cacheWidth = Math.ceil(w + padX * 2);
         const cacheHeight = Math.ceil(h + padY * 2);
-        const layerScope = [...(getState().selectedLayerKeys || [])].join('|');
+        const layerScope = JSON.stringify([
+          getState().activeCell,
+          ...(getState().selectedLayerKeys || []),
+        ]);
         const hoverKey = getState().hoveredLayerKey;
         let cache = fileAlignmentPreviewCache.get(c);
         const shiftedX = cache ? (alignmentDraft.x - cache.transform.x) * v.s : 0;

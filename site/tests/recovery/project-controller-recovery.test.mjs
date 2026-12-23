@@ -202,3 +202,292 @@ test('Recovery checkpoint still allows replacement when lease remains held', asy
   await controller.initializePersistedWorkspace();
   assert.equal(await controller.checkpointCurrent('pre-open-project'), true);
 });
+
+// Exercise the actual metadata pruning and controller paths with deterministic
+// scheduling. Chromium covers the IndexedDB transaction/worker boundary.
+function workspaceDatabase(t) {
+  const prior = globalThis.indexedDB;
+  const stores = new Map([
+    ['workspace', new Map()],
+    ['workspace-metadata', new Map()],
+  ]);
+  const request = (result) => {
+    const req = { result };
+    queueMicrotask(() => req.onsuccess());
+    return req;
+  };
+  const db = {
+    close() {},
+    transaction() {
+      const tx = {
+        objectStore(name) {
+          const values = stores.get(name);
+          return {
+            get: (key) => request(structuredClone(values.get(key))),
+            getAll: () => request(structuredClone([...values.values()])),
+            put: (record) => values.set(record.key, structuredClone(record)),
+            delete: (key) => values.delete(key),
+          };
+        },
+      };
+      setImmediate(() => tx.oncomplete?.());
+      return tx;
+    },
+  };
+  globalThis.indexedDB = { open: () => request(db) };
+  t.after(() => {
+    if (prior === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = prior;
+  });
+  return stores;
+}
+
+async function transactionFixture(t, options = {}) {
+  const stores = workspaceDatabase(t);
+  const io = await import('../../workspace-persistence.js');
+  const { createModel } = await import('../../model.js');
+  const { projectForBenchmark, loadGeometryKernel } =
+    await import('../../../scripts/process-benchmarks.mjs');
+  const { CURRENT_PROJECT_VERSION } = await import('../../project-schema.js');
+  const { createWorkspaceSessionController } =
+    await import('../../controllers/workspace-session-controller.js');
+  await loadGeometryKernel();
+  const project = (name) => ({
+    ...projectForBenchmark({
+      model: createModel({ shape: 'rect', width: 2, height: 2, thickness: 2 }),
+      section: { a: [-1, 0], b: [1, 0] },
+    }),
+    version: CURRENT_PROJECT_VERSION,
+    name,
+  });
+  const storage = new Map();
+  const local = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key),
+  };
+  const writer = createWorkspaceSessionController({ storage: local, tabId: 'writer' });
+  const other = createWorkspaceSessionController({ storage: local, tabId: 'other' });
+  (options.detached ? other : writer).takeOver();
+  const live = { state: project('A') };
+  const save = async (name) => {
+    await io.saveWorkspaceState(project(name));
+    storage.set('wafercad.workspace.persisted.v1', JSON.stringify({ saveId: name }));
+  };
+  await save('A');
+  const controls = {};
+  const messages = [];
+  const controller = createWorkspacePersistenceController({
+    root: { getElementById: (id) => controls[id] || null, querySelector: () => null },
+    channelFactory: () => null,
+    storage: local,
+    workspaceSession: writer,
+    buildProjectSnapshot: () => live.state,
+    loadProjectSnapshot: (project) => {
+      live.state = project;
+      options.onLoaded?.(project);
+    },
+    normalizedProjectName: () => live.state.name,
+    getProjectName: () => live.state.name,
+    setProjectName: (name) => {
+      live.state.name = name;
+    },
+    syncProjectNameInput() {},
+    status: (message, level) => messages.push({ message, level }),
+    confirmAction: options.confirmAction || (async () => true),
+    chooseAction: options.chooseAction || (async () => 'cancel'),
+    snapshotManager: { importRecords() {} },
+    syncBaseControls() {},
+    syncTransformInputs() {},
+    renderAll() {},
+    renderSnapshots() {},
+    fit3d() {},
+    recoveryIO: {
+      createCheckpoint: io.createWorkspaceRecoveryCheckpoint,
+      loadPoint: io.loadWorkspaceRecoveryPoint,
+      saveState: io.saveWorkspaceState,
+      ...options.recoveryIO,
+    },
+  });
+  await controller.initializePersistedWorkspace();
+  for (const id of [
+    'workspaceRecoverySelect',
+    'workspaceRestoreBtn',
+    'workspaceRecoveryClearBtn',
+    'workspaceTakeOverBtn',
+    'safeReloadBtn',
+    'saveProjectBtn',
+  ])
+    controls[id] = {};
+  controller.bind();
+  delete controls.workspaceRestoreBtn; // Skip DOM-only rendering in the storage fixture.
+  messages.length = 0;
+  return { controller, live, writer, other, io, save, project, messages, controls, stores };
+}
+
+test('Recovery at capacity protects the selected oldest or middle point and the rollback copy', async (t) => {
+  const { io, controller, live, controls, project, stores } = await transactionFixture(t);
+  const keys = [];
+  for (let i = 0; i < 8; i++) {
+    const key = await io.createWorkspaceRecoveryCheckpoint(project('point-' + i));
+    stores.get('workspace-metadata').get(key).updatedAt = new Date(i * 1000).toISOString();
+    keys.push(key);
+  }
+  for (const index of [0, 4]) {
+    controls.workspaceRecoverySelect.value = keys[index];
+    await controller.restoreSelectedRecovery();
+    assert.equal(live.state.name, 'point-' + index);
+    assert.equal((await io.loadWorkspaceState()).name, 'point-' + index);
+    assert.equal((await io.loadWorkspaceRecoveryPoint(keys[index])).name, 'point-' + index);
+    const points = await io.listWorkspaceRecoveryPoints();
+    assert.equal(points.length, 8);
+    assert.ok(points.some((p) => p.reason === 'pre-restore'));
+  }
+});
+
+test('Failed protective checkpoint leaves the chosen target and live workspace intact', async (t) => {
+  const { io, controller, live, controls, project, messages } = await transactionFixture(t, {
+    recoveryIO: {
+      createCheckpoint: async () => {
+        throw new Error('injected quota failure');
+      },
+    },
+  });
+  const key = await io.createWorkspaceRecoveryCheckpoint(project('B'));
+  controls.workspaceRecoverySelect.value = key;
+  await controller.restoreSelectedRecovery();
+  assert.equal(live.state.name, 'A');
+  assert.equal((await io.loadWorkspaceRecoveryPoint(key)).name, 'B');
+  assert.equal((await io.loadWorkspaceState()).name, 'A');
+  assert.match(messages.at(-1).message, /quota failure/);
+});
+
+test('Restore waits for its own commit when an old autosave is suspended', async (t) => {
+  const started = Promise.withResolvers(),
+    unblock = Promise.withResolvers(),
+    loaded = Promise.withResolvers();
+  let writes = 0;
+  const { controller, controls, io, project, messages, writer } = await transactionFixture(t, {
+    onLoaded: (p) => {
+      if (p.name === 'B') loaded.resolve();
+    },
+    recoveryIO: {
+      saveState: async (...args) => {
+        if (++writes === 1) {
+          started.resolve();
+          await unblock.promise;
+        }
+        return io.saveWorkspaceState(...args);
+      },
+    },
+  });
+  controls.workspaceRecoverySelect.value = await io.createWorkspaceRecoveryCheckpoint(project('B'));
+  controller.scheduleStructural();
+  const old = controller.persistNow({ force: true });
+  await started.promise;
+  const restore = controller.restoreSelectedRecovery();
+  await loaded.promise;
+  unblock.resolve();
+  await Promise.all([old, restore]);
+  writer.relinquish();
+  assert.match(messages.at(-1).message, /Restored local recovery checkpoint/);
+  assert.equal(writes, 2);
+  assert.equal(controller.isDirty(), false);
+  assert.equal((await io.loadWorkspaceState()).name, 'B');
+});
+
+test('Takeover refuses a stale confirmation and retries against the actual displaced state', async (t) => {
+  let attempt = 0;
+  const { save, io, controls, writer, messages } = await transactionFixture(t, {
+    detached: true,
+    chooseAction: async () => {
+      if (++attempt === 1) await save('C');
+      return 'use-current';
+    },
+  });
+  await save('B');
+  await controls.workspaceTakeOverBtn.onclick();
+  assert.equal(writer.hasWriteLease(), false);
+  assert.equal((await io.loadWorkspaceState()).name, 'C');
+  assert.equal(messages.at(-1).level, 'warning');
+  await controls.workspaceTakeOverBtn.onclick();
+  assert.equal(writer.hasWriteLease(), true);
+  assert.equal((await io.loadWorkspaceState()).name, 'A');
+  const [displaced] = await io.listWorkspaceRecoveryPoints();
+  assert.equal((await io.loadWorkspaceRecoveryPoint(displaced.key)).name, 'C');
+});
+
+test('A failed Load latest saved never falls through to retaining the detached tab', async (t) => {
+  const { save, io, live, controls, writer, messages } = await transactionFixture(t, {
+    detached: true,
+    chooseAction: async () => 'load-saved',
+  });
+  await save('B');
+  const open = globalThis.indexedDB.open;
+  globalThis.indexedDB.open = () => {
+    throw new Error('injected read failure');
+  };
+  await controls.workspaceTakeOverBtn.onclick();
+  globalThis.indexedDB.open = open;
+  assert.equal(messages.at(-1).level, 'error');
+  assert.equal(writer.hasWriteLease(), false);
+  assert.equal(live.state.name, 'A');
+  assert.equal((await io.loadWorkspaceState()).name, 'B');
+  await controls.workspaceTakeOverBtn.onclick();
+  assert.equal(live.state.name, 'B');
+  assert.equal(writer.hasWriteLease(), true);
+});
+
+test('Clear Recovery rechecks writer ownership and the exact confirmed keys', async (t) => {
+  let attempt = 0;
+  const { other, io, project, controls, writer } = await transactionFixture(t, {
+    confirmAction: async () => {
+      if (++attempt === 1) other.takeOver();
+      if (attempt === 2) await io.createWorkspaceRecoveryCheckpoint(project('new'));
+      return true;
+    },
+  });
+  await io.createWorkspaceRecoveryCheckpoint(project('first'));
+  await controls.workspaceRecoveryClearBtn.onclick();
+  assert.equal((await io.listWorkspaceRecoveryPoints()).length, 1);
+  writer.takeOver();
+  await controls.workspaceRecoveryClearBtn.onclick();
+  assert.equal((await io.listWorkspaceRecoveryPoints()).length, 2);
+  await controls.workspaceRecoveryClearBtn.onclick();
+  assert.equal((await io.listWorkspaceRecoveryPoints()).length, 0);
+  assert.equal((await io.loadWorkspaceState()).name, 'A');
+});
+
+test('Manual Save during an older autosave commits the edited model before acknowledging it', async (t) => {
+  const started = Promise.withResolvers(),
+    unblock = Promise.withResolvers();
+  let writes = 0;
+  const { controller, controls, io, live, messages, writer } = await transactionFixture(t, {
+    recoveryIO: {
+      saveState: async (...args) => {
+        if (++writes === 1) {
+          started.resolve();
+          await unblock.promise;
+        }
+        return io.saveWorkspaceState(...args);
+      },
+    },
+  });
+  controller.scheduleStructural();
+  const old = controller.persistNow({ force: true });
+  await started.promise;
+  live.state = structuredClone(live.state);
+  live.state.model.revision++;
+  live.state.model.layers[0].name = 'Edited material';
+  controller.scheduleStructural();
+  const save = controls.saveProjectBtn.onclick();
+  unblock.resolve();
+  await Promise.all([old, save]);
+  writer.relinquish();
+  assert.match(messages.at(-1).message, /Saved "A" locally/);
+  assert.equal(writes, 2);
+  assert.equal(controller.isDirty(), false);
+  assert.deepEqual((await io.loadWorkspaceState()).model, live.state.model);
+  const [checkpoint] = await io.listWorkspaceRecoveryPoints();
+  assert.deepEqual((await io.loadWorkspaceRecoveryPoint(checkpoint.key)).model, live.state.model);
+});

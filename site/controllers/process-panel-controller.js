@@ -1,3 +1,4 @@
+import { maskElementInScope } from '../mask-cell-scope.js';
 import { selectedMaskInstanceIndex } from '../mask-instance-index.js';
 import { normalizeDrawShape } from '../draw-mask-geometry.js';
 import {
@@ -83,10 +84,13 @@ export function createProcessPanelController({
     activeCell,
     selectedLayerKeys,
     areaMode,
+    arrayRepeat,
+    processGridUm,
   }) {
     if (maskSourceMode === 'draw') {
       return {
         sourceMode: 'draw',
+        ...(arrayRepeat ? { arrayRepeat: true } : {}),
         shapeCount: Array.isArray(drawMask?.shapes) ? drawMask.shapes.length : 0,
         roi: maskRoi ? structuredClone(maskRoi) : null,
       };
@@ -106,6 +110,7 @@ export function createProcessPanelController({
 
     return {
       sourceMode: 'file',
+      ...(processGridUm == null ? {} : { processGridUm }),
       cell: activeCell || layout?.root || null,
       layerKeys: effectiveLayerKeys.length ? effectiveLayerKeys : requestedLayerKeys,
       transform: { ...(maskTransform || { x: 0, y: 0, scale: 1, rotation: 0 }) },
@@ -485,6 +490,14 @@ export function createProcessPanelController({
     if (unsupportedBoth) {
       $('operationNote').textContent =
         'Select Front or Back; this operation cannot run on both faces.';
+    } else if (
+      !recordOnly &&
+      !liftoff &&
+      $('operationArea').value === 'invert' &&
+      !getMaskState().maskRoi
+    ) {
+      $('operationNote').textContent +=
+        ' Inverting a mask entirely outside the base processes the whole face.';
     }
   }
 
@@ -638,6 +651,22 @@ export function createProcessPanelController({
     return out;
   }
 
+  function maskProcessOptions(sourceMode, context) {
+    if (context?.arrayRepeat != null && (sourceMode !== 'draw' || context.arrayRepeat !== true)) {
+      throw new Error('Array repetition requires a Draw Mask.');
+    }
+    if (
+      context?.processGridUm != null &&
+      (sourceMode !== 'file' || context.processGridUm !== 0.0001)
+    ) {
+      throw new Error('Invalid File Mask process grid.');
+    }
+    return {
+      ...(context?.arrayRepeat ? { arrayRepeatDrawMask: true } : {}),
+      ...(context?.processGridUm != null ? { processGridUm: context.processGridUm } : {}),
+    };
+  }
+
   function replayAreaRequest(operation, state) {
     const replay = replayDescriptor(operation);
     if (!replay || !state) {
@@ -653,11 +682,12 @@ export function createProcessPanelController({
             : state.maskSourceMode === 'draw'
               ? 'draw'
               : 'file',
-      maskRoi = maskContext?.roi
-        ? structuredClone(maskContext.roi)
-        : state.maskRoi
-          ? structuredClone(state.maskRoi)
-          : null;
+      maskRoi = structuredClone(
+        maskContext && Object.hasOwn(maskContext, 'roi')
+          ? maskContext.roi
+          : (state.maskRoi ?? null),
+      ),
+      processOptions = maskProcessOptions(maskSourceMode, maskContext);
 
     if (maskSourceMode === 'draw') {
       const source = state.drawMask || { nextShapeId: 1, shapes: [] };
@@ -674,6 +704,7 @@ export function createProcessPanelController({
         mode,
         maskSourceMode,
         maskRoi,
+        ...processOptions,
         maskHasArea: (source.shapes || []).some((shape) => Boolean(normalizeDrawShape(shape))),
         drawMask: structuredClone({ ...source, shapes }),
       };
@@ -692,8 +723,11 @@ export function createProcessPanelController({
           ? []
           : (state.layout?.elements || []).filter(
               (element) =>
-                scope.has(element.sourceCell) &&
-                selectedLayers.has(`${element.layer}|${element.datatype}`),
+                maskElementInScope(
+                  element,
+                  maskContext?.cell || state.activeCell || state.layout?.root,
+                  scope,
+                ) && selectedLayers.has(`${element.layer}|${element.datatype}`),
             ),
       // Array replay rebuilds a deferred global index; never truncate it here.
       bounds = maskRoi && !isArrayModel(getModel()) ? maskRoiLocalBounds(maskRoi) : null,
@@ -706,6 +740,7 @@ export function createProcessPanelController({
       ).map((element) => ({
         kind: element.kind,
         width: element.width,
+        ...(element.pathType != null ? { pathType: element.pathType } : {}),
         points: element.points,
       }));
 
@@ -713,6 +748,7 @@ export function createProcessPanelController({
       mode,
       maskSourceMode,
       maskRoi,
+      ...processOptions,
       maskHasArea: selected.some((element) => maskElementMayDefineArea(element, transform.scale)),
       maskTransform: { ...transform },
       elements,
@@ -857,7 +893,7 @@ export function createProcessPanelController({
         } else if (operation.kind === 'electrical' && task.result.electricalRegionId) {
           colorNewElectricalRegion(task.result.electricalRegionId);
         }
-        recordProcessOperation(operation);
+        recordProcessOperation(operation, sourceState?.drawMask);
         completed += 1;
       }
 
@@ -947,8 +983,8 @@ export function createProcessPanelController({
     canonicalLengthUm = null,
     canonicalImplantStartDepthUm = null,
     canonicalDopantInfo = null,
-    canonicalProcessGridUm = null,
-    canonicalArrayRepeatDrawMask = false,
+    canonicalProcessGridUm,
+    canonicalArrayRepeatDrawMask,
     canonicalSurface = null,
     canonicalFaceSurfaces = null,
     canonicalFace = null,
@@ -995,8 +1031,16 @@ export function createProcessPanelController({
       return status('Thickness must be greater than zero.', 'error');
     }
 
+    // The manual form has no controls for these recipe-only options. Keep
+    // them on a History edit with the same source, but never leak them into
+    // another step or a replacement mask of the other kind.
     const areaMode = $('operationArea').value,
+      editMask = getHistoricalStepEdit()?.maskContext,
+      sameMask = editMask?.sourceMode === maskSourceMode ? editMask : null,
       maskContext = normalizedMaskContext({
+        arrayRepeat: canonicalArrayRepeatDrawMask ?? sameMask?.arrayRepeat,
+        processGridUm:
+          canonicalProcessGridUm === undefined ? sameMask?.processGridUm : canonicalProcessGridUm,
         maskSourceMode,
         maskRoi,
         drawMask,
@@ -1006,6 +1050,13 @@ export function createProcessPanelController({
         selectedLayerKeys,
         areaMode,
       });
+
+    let processOptions;
+    try {
+      processOptions = maskProcessOptions(maskSourceMode, maskContext);
+    } catch (error) {
+      return status(error.message, 'error');
+    }
 
     const name =
         type === 'implant'
@@ -1213,15 +1264,14 @@ export function createProcessPanelController({
     const scopedDrawShapes =
       areaMode === 'full'
         ? []
-        : localRoiBounds && !(arrayModel && canonicalArrayRepeatDrawMask)
+        : localRoiBounds && !(arrayModel && processOptions.arrayRepeatDrawMask)
           ? sourceDrawShapes.filter((shape) => drawShapeMayIntersectRoi(shape, localRoiBounds))
           : sourceDrawShapes;
     const areaRequest = {
       mode: areaMode,
       maskSourceMode,
       maskRoi: maskRoi ? structuredClone(maskRoi) : null,
-      ...(canonicalProcessGridUm == null ? {} : { processGridUm: canonicalProcessGridUm }),
-      ...(canonicalArrayRepeatDrawMask ? { arrayRepeatDrawMask: true } : {}),
+      ...processOptions,
       ...(maskSourceMode === 'draw'
         ? {
             maskHasArea: sourceDrawShapes.some((shape) => Boolean(normalizeDrawShape(shape))),
@@ -1251,6 +1301,7 @@ export function createProcessPanelController({
                 ).map((element) => ({
                   kind: element.kind,
                   width: element.width,
+                  ...(element.pathType != null ? { pathType: element.pathType } : {}),
                   points: element.points,
                 })),
           }),
@@ -1390,10 +1441,17 @@ export function createProcessPanelController({
         maskContext: structuredClone(maskContext),
       },
     };
-    recordProcessOperation(operation);
+    recordProcessOperation(operation, drawMask);
 
     renderAll();
     if (await afterApply({ applyGate, branchCommit, operation, result })) return;
+
+    if (result.invertCoveredWholeFace) {
+      return status(
+        'The inverted mask covered the entire base because the mask lay outside it.',
+        'warning',
+      );
+    }
 
     if (!hasMaterial(model)) {
       return status(

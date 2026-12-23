@@ -131,3 +131,23 @@ test('layout byte budget rejects oversized inputs before parsing', () => {
   assert.doesNotThrow(() => assertLayoutByteLength(10, 10, 'Fixture'));
   assert.throws(() => assertLayoutByteLength(11, 10, 'Fixture'), /safety limit/);
 });
+
+test('GDS import rejects record-boundary truncation and unclosed elements even after a valid cell', async () => {
+  const header = [0, 4, 0x05, 0, 0, 6, 0x06, 6, 65, 0],
+    close = [0, 4, 0x07, 0],
+    end = [0, 4, 4, 0];
+  const first = [...header, ...close];
+  const next = [...header];
+  next[8] = 66;
+  for (const [suffix, pattern] of [
+    [[], /missing ENDLIB/],
+    [next, /missing ENDLIB/],
+    [[...next, ...end], /ENDSTR/],
+    [[...next, 0, 4, 8, 0, ...close, ...end], /ENDEL/],
+    [[...next, ...close, ...end.slice(0, -1)], /ENDLIB/],
+  ])
+    await assert.rejects(
+      parseLayoutFile(Uint8Array.from([...first, ...suffix]).buffer, 'incomplete.gds'),
+      pattern,
+    );
+});

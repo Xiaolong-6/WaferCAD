@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  glbCapGroups,
+  glbSidewallGroups,
   glbCapLocalOrigin,
   glbSidewallLocalOrigin,
   glbLocalFloat32Positions,
@@ -45,4 +47,64 @@ test('GLB local Float32 positions preserve nanometre features at large wafer coo
     ],
   );
   assert.deepEqual(glbSidewallLocalOrigin([{ p: [50000, -50000], z0: -1 }]), [50000, -50000, -1]);
+});
+
+test('the surface plan and wall batches retain two 2 nm features separated by 80 mm', async () => {
+  await import('../vendor/polygon-clipping.umd.js');
+  const { createModel, applyOperation } = await import('../model.js');
+  const { rectMulti, unionGeometries } = await import('../vector-geometry.js');
+  const { buildRenderSurfacePlan } = await import('../renderer-geometry.js');
+  const model = createModel({ shape: 'rect', width: 100000, height: 100, thickness: 2 });
+  const result = applyOperation(model, {
+    type: 'add',
+    growth: 'direct',
+    thickness: 0.1,
+    face: 'front',
+    area: unionGeometries([-40000, 40000].map((x) => rectMulti(0.002, 1, x, 0))),
+  });
+  assert.ok(result.changed);
+  const plan = buildRenderSurfacePlan(model);
+  const caps = plan.caps.filter((cap) => cap.layerId === result.layerId && cap.face === 'front');
+  const walls = glbSidewallGroups(plan.sidewalls.filter((part) => part.layerId === result.layerId));
+  function checkWidth(points, origin) {
+    const x = points.map((point) => glbWorldAtFloat32Precision(point[0], 0, origin));
+    assert.ok(Math.abs((Math.max(...x) - Math.min(...x)) * 1000 - 2) < 0.001);
+  }
+  assert.equal(caps.length, 2);
+  for (const cap of caps) checkWidth(cap.polys.flat(2), glbCapLocalOrigin(cap));
+  assert.equal(walls.flat().length, 8);
+  for (const batch of walls)
+    checkWidth(
+      batch.flatMap(({ p, q }) => [p, q]),
+      glbSidewallLocalOrigin(batch),
+    );
+});
+
+test('precision grouping retains holes, surface ownership and exact batches', () => {
+  const ring = (x) => [
+    [x, 1],
+    [x + 0.002, 1],
+    [x + 0.002, 2],
+    [x, 1],
+  ];
+  const cap = {
+    layerId: 'film',
+    interfaceLayerId: 'base',
+    instanceTranslations: [[0, 0]],
+    polys: [[ring(-40000), ring(-39999.9999)], [ring(40000)]],
+  };
+  const groups = glbCapGroups(cap);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(
+    groups.flatMap((group) => group.polys),
+    cap.polys,
+  );
+  for (const group of groups) {
+    assert.equal(group.interfaceLayerId, 'base');
+    assert.equal(group.instanceTranslations, cap.instanceTranslations);
+  }
+  const exact = { polys: [[ring(0)], [ring(1)]] };
+  assert.equal(glbCapGroups(exact)[0], exact);
+  const rough = { ...cap, appearance: { kind: 'rough' } };
+  assert.equal(glbCapGroups(rough)[0], rough);
 });

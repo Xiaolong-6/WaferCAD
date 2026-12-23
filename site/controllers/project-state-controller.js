@@ -187,6 +187,9 @@ export function createProjectStateController({
         combos: state.layout.combos,
         hierarchy: state.layout.hierarchy,
         units: state.layout.units,
+        ...(state.layout.maskPresentation
+          ? { maskPresentation: state.layout.maskPresentation }
+          : {}),
       },
       selectedLayerKeys: [...state.selectedLayerKeys],
       activeCell: state.activeCell,

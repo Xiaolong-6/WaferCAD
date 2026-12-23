@@ -152,6 +152,8 @@ export function createWorkspacePersistenceController({
     interactionDepth = 0,
     transientTimer = null,
     takeoverPendingMessage = null,
+    provisionalTakeover = false,
+    restoring = false,
     recoveryRollbackUnsafe = false;
   const flushWaiters = new Map();
 
@@ -304,6 +306,10 @@ export function createWorkspacePersistenceController({
   }
 
   function hasWriteAccess() {
+    return !provisionalTakeover && ownsLease();
+  }
+
+  function ownsLease() {
     return workspaceSession?.hasWriteLease?.() ?? workspaceSession?.canWrite?.() ?? false;
   }
 
@@ -459,8 +465,8 @@ export function createWorkspacePersistenceController({
     return true;
   }
 
-  function persistNow({ force = false } = {}) {
-    if (recoveryRollbackUnsafe || !ready || !hasWriteAccess()) {
+  function persistNow({ force = false, restoreCommit = false } = {}) {
+    if (recoveryRollbackUnsafe || !ready || !hasWriteAccess() || (restoring && !restoreCommit)) {
       syncSaveStatus();
       return Promise.resolve(false);
     }
@@ -813,12 +819,23 @@ export function createWorkspacePersistenceController({
 
     const result = await runVisibleTask(
       async ({ updateStage }) => {
+        if (!hasWriteAccess() || restoring)
+          throw new Error('Recovery restore is unavailable in this tab.');
+        updateStage('Loading Recovery checkpoint…');
+        const recovered = await recoveryIO.loadPoint(key);
+        if (!recovered) throw new Error('Recovery checkpoint is unavailable.');
+        if (!hasWriteAccess()) throw new Error('Another tab took over local autosave.');
+
         updateStage('Protecting current workspace…');
         const current = buildProjectSnapshot(true);
-        await recoveryIO.createCheckpoint(current, {
-          appCommit,
-          reason: 'pre-restore',
-        });
+        await recoveryIO.createCheckpoint(
+          current,
+          {
+            appCommit,
+            reason: 'pre-restore',
+          },
+          { protectedKey: key, canCommit: hasWriteAccess },
+        );
 
         if (!hasWriteAccess()) {
           throw new Error(
@@ -831,15 +848,8 @@ export function createWorkspacePersistenceController({
         // the complete pre-operation transaction, not leave a mixed workspace.
         let replacementStarted = false;
         let committed = false;
+        restoring = true;
         try {
-          updateStage('Loading Recovery checkpoint…');
-          const recovered = await recoveryIO.loadPoint(key);
-          if (!recovered) throw new Error('Recovery checkpoint is unavailable.');
-          if (!hasWriteAccess()) {
-            throw new Error(
-              'This tab no longer owns local autosave. Recovery restore cancelled before changing the workspace.',
-            );
-          }
           replacementStarted = true;
           const hasCamera = await loadProjectWithSnapshotHistory(recovered);
           syncBaseControls();
@@ -847,20 +857,19 @@ export function createWorkspacePersistenceController({
           renderAll();
           renderSnapshots();
           if (!hasCamera) fit3d();
-          markStructuralDirty();
-
           updateStage('Saving restored workspace…');
-          let persisted = await persistNow({ force: true });
-          if (!persisted && hasWriteAccess()) {
-            // A concurrent, superseded History attestation can decline this
-            // forced write without an IndexedDB attempt. Drain that result,
-            // cancel its deferred autosave and require one fresh validated
-            // restore commit while the original writer lease is still held.
+          // An older autosave can still be packing while the selected point
+          // loads. Drain it, then require our own validated write. Ignore its
+          // outcome: it can only describe the displaced workspace.
+          if (saving) await write.catch(() => {});
+          let persisted = false;
+          for (let attempt = 0; attempt < 2 && hasWriteAccess(); attempt++) {
             clearTimer();
             markStructuralDirty();
-            persisted = await persistNow({ force: true });
+            persisted = await persistNow({ force: true, restoreCommit: true });
+            if (persisted && !dirty) break;
           }
-          if (!persisted) {
+          if (!persisted || dirty) {
             throw new Error(
               hasWriteAccess()
                 ? 'Recovery restore could not commit a fresh validated workspace.'
@@ -899,6 +908,8 @@ export function createWorkspacePersistenceController({
             }
           }
           throw error;
+        } finally {
+          restoring = false;
         }
       },
       {
@@ -1048,12 +1059,14 @@ export function createWorkspacePersistenceController({
     const result = await runVisibleTask(
       async ({ updateStage }) => {
         updateStage('Saving current workspace…');
-        // History validation yields to other views and may observe a new
-        // camera/inspection state while the exact model is being verified.
-        // Retry a fresh, atomic snapshot; never reuse a stale validated head.
+        // A Save click can join an older autosave that is already packing.
+        // Its successful write may have left newer model edits outstanding.
+        // Confirm that current and the manual checkpoint name the same state.
+        const currentSaved = () =>
+          hasWriteAccess() && !recoveryRollbackUnsafe && !saving && !dirty && !pendingDomainCheck;
         let persisted = false;
         for (let attempt = 0; attempt < 3 && hasWriteAccess(); attempt++) {
-          persisted = await persistNow({ force: true });
+          persisted = (await persistNow({ force: true })) && currentSaved() && !viewDirty;
           if (persisted) break;
         }
         if (!persisted) {
@@ -1066,10 +1079,14 @@ export function createWorkspacePersistenceController({
 
         updateStage('Creating Recovery checkpoint…');
         const project = buildProjectSnapshot(true);
-        await createWorkspaceRecoveryCheckpoint(project, {
-          appCommit,
-          reason: `manual-save · ${projectName}`,
-        });
+        await createWorkspaceRecoveryCheckpoint(
+          project,
+          {
+            appCommit,
+            reason: `manual-save · ${projectName}`,
+          },
+          { canCommit: currentSaved },
+        );
         await refreshRecoveryOptions();
         return { ok: true };
       },
@@ -1105,13 +1122,13 @@ export function createWorkspacePersistenceController({
       );
       return;
     }
+    if (provisionalTakeover || restoring) return;
     const flushed = await requestOwnerFlush(),
       marker = readMarker(),
-      savedChanged = Boolean(marker?.saveId && marker.saveId !== baseSaveId),
-      latestSaved =
-        savedChanged || !flushed
-          ? await loadWorkspaceState({ background: progressiveWorkspaceRestore }).catch(() => null)
-          : null;
+      expectedId = marker?.saveId || null,
+      savedChanged = expectedId !== baseSaveId;
+    const sameVersion = () => (readMarker()?.saveId || null) === expectedId;
+    const canReplace = () => ownsLease() && sameVersion() && !recoveryRollbackUnsafe;
 
     let choice = 'use-current';
     if (savedChanged) {
@@ -1145,42 +1162,79 @@ export function createWorkspacePersistenceController({
       if (!confirmed) choice = 'cancel';
     }
 
-    if (choice === 'cancel') return;
+    if (!['load-saved', 'use-current'].includes(choice) || provisionalTakeover) return;
     if (recoveryRollbackUnsafe) {
       status('Recovery rollback failed. Reload this tab before taking over storage.', 'error');
       return;
     }
-    takeoverPendingMessage = null;
-    if (!workspaceSession.takeOver()) {
-      status('Could not take over the local workspace.', 'error');
+    // A previous owner may have kept editing while the dialog was open.
+    // Leave it in control until the user reviews the newer version.
+    if (!sameVersion() || (savedChanged && !expectedId)) {
+      status(
+        'Saved workspace changed. Select Take over again to review the latest version.',
+        'warning',
+      );
       return;
     }
-
-    if (choice === 'load-saved' && latestSaved) {
-      if (dirty) {
-        await createWorkspaceRecoveryCheckpoint(buildProjectSnapshot(true), {
-          appCommit,
-          reason: 'pre-takeover-current',
-        });
+    takeoverPendingMessage = null;
+    provisionalTakeover = true;
+    try {
+      if (!workspaceSession.takeOver()) throw new Error('Could not acquire the writer lease.');
+      // The session callback may fire synchronously on acquisition. Hold off
+      // autosave until the exact displaced state has been read and protected.
+      if (!canReplace()) throw new Error('Workspace changed during takeover. Review and retry.');
+      if (savedChanged) {
+        const latestSaved = await loadWorkspaceState({ background: progressiveWorkspaceRestore });
+        if (!latestSaved) throw new Error('The latest saved workspace is unavailable.');
+        if (!canReplace()) throw new Error('Workspace changed during takeover. Review and retry.');
+        if (choice === 'load-saved') {
+          if (dirty || pendingDomainCheck) {
+            await createWorkspaceRecoveryCheckpoint(
+              buildProjectSnapshot(true),
+              {
+                appCommit,
+                reason: 'pre-takeover-current',
+              },
+              { canCommit: canReplace },
+            );
+          }
+          if (!canReplace())
+            throw new Error('Workspace changed during takeover. Review and retry.');
+          baseSaveId = remoteSaveId = expectedId;
+          const hasCamera = await adoptLoadedCurrentProject(latestSaved);
+          syncBaseControls();
+          syncTransformInputs();
+          renderAll();
+          renderSnapshots();
+          if (!hasCamera) fit3d();
+          lastSavedAt = marker?.updatedAt ? new Date(marker.updatedAt) : lastSavedAt;
+        } else {
+          const view = readViewRecord();
+          if (view?.saveId === expectedId) applyWorkspaceViewState(latestSaved, view.state);
+          await createWorkspaceRecoveryCheckpoint(
+            latestSaved,
+            {
+              appCommit,
+              reason: 'pre-takeover-remote',
+            },
+            { canCommit: canReplace },
+          );
+        }
       }
-      baseSaveId = marker?.saveId || baseSaveId;
-      remoteSaveId = marker?.saveId || remoteSaveId;
-      const hasCamera = await adoptLoadedCurrentProject(latestSaved);
-      syncBaseControls();
-      syncTransformInputs();
-      renderAll();
-      renderSnapshots();
-      if (!hasCamera) fit3d();
-      lastSavedAt = marker?.updatedAt ? new Date(marker.updatedAt) : lastSavedAt;
+      if (!canReplace()) throw new Error('Workspace changed during takeover. Review and retry.');
+    } catch (error) {
+      clearTimer();
+      workspaceSession.relinquish?.();
+      status(`Workspace takeover cancelled: ${error?.message || String(error)}`, 'error');
+      return;
+    } finally {
+      provisionalTakeover = false;
       syncSaveStatus();
+    }
+
+    if (choice === 'load-saved') {
       status('Took over this workspace and loaded the latest saved state.', 'success');
     } else {
-      if (savedChanged && latestSaved) {
-        await createWorkspaceRecoveryCheckpoint(latestSaved, {
-          appCommit,
-          reason: 'pre-takeover-remote',
-        });
-      }
       if (savedChanged && !dirty) markStructuralDirty();
       const successMessage = savedChanged
         ? 'Took over this workspace and kept this tab. The previous saved state is available in Recovery.'
@@ -1346,9 +1400,7 @@ export function createWorkspacePersistenceController({
       true,
     );
 
-    $('workspaceTakeOverBtn').onclick = () => {
-      void takeOverWorkspace();
-    };
+    $('workspaceTakeOverBtn').onclick = takeOverWorkspace;
 
     $('safeReloadBtn').onclick = () => {
       void reloadSafely();
@@ -1372,15 +1424,35 @@ export function createWorkspacePersistenceController({
         );
         return;
       }
+      const expectedId = readMarker()?.saveId || null;
+      const canClear = () =>
+        !recoveryRollbackUnsafe &&
+        hasWriteAccess() &&
+        (readMarker()?.saveId || null) === expectedId;
+      let expectedKeys;
+      try {
+        expectedKeys = (await listWorkspaceRecoveryPoints()).map(({ key }) => key);
+      } catch (error) {
+        status(`Could not list Recovery checkpoints: ${error.message}`, 'error');
+        return;
+      }
       if (
         !(await confirmAction({
           title: 'Clear Recovery?',
-          message: 'Remove all local Recovery checkpoints?',
+          message: `Remove all local Recovery checkpoints (${expectedKeys.length})?`,
           detail: 'The current autosaved workspace is kept.',
           confirmLabel: 'Clear Recovery',
           danger: true,
         }))
       ) {
+        return;
+      }
+      if (!canClear()) {
+        status(
+          'This tab cannot clear Recovery because the saved workspace or owner changed. Review the list again.',
+          'warning',
+        );
+        await refreshRecoveryOptions();
         return;
       }
       const result = await runVisibleTask(
@@ -1389,9 +1461,15 @@ export function createWorkspacePersistenceController({
             throw new Error('Recovery rollback failed. Reload before clearing Recovery.');
           }
           updateStage('Removing local Recovery checkpoints…');
-          const removed = await clearWorkspaceRecoveryPoints();
-          await refreshRecoveryOptions();
-          return { ok: true, removed };
+          try {
+            const removed = await clearWorkspaceRecoveryPoints({
+              canCommit: canClear,
+              expectedKeys,
+            });
+            return { ok: true, removed };
+          } finally {
+            await refreshRecoveryOptions();
+          }
         },
         {
           label: 'Clearing Recovery…',
@@ -1404,7 +1482,11 @@ export function createWorkspacePersistenceController({
         status('Another background task is already running.', 'warning');
         return;
       }
-      if (result?.error || !result?.ok) return;
+      if (result?.error || !result?.ok) {
+        if (result?.error && !taskController?.runTask)
+          status(`Could not clear Recovery: ${result.error}`, 'error');
+        return;
+      }
 
       status(
         result.removed
@@ -1412,9 +1494,7 @@ export function createWorkspacePersistenceController({
           : 'Recovery is already empty.',
       );
     };
-    $('saveProjectBtn').onclick = () => {
-      void saveCheckpoint();
-    };
+    $('saveProjectBtn').onclick = saveCheckpoint;
   }
 
   return {

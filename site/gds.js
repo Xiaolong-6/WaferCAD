@@ -20,6 +20,9 @@ const REC = {
   STRANS: 0x1a,
   MAG: 0x1b,
   ANGLE: 0x1c,
+  PATHTYPE: 0x21,
+  BGNEXTN: 0x30,
+  ENDEXTN: 0x31,
 };
 
 function i16(v, o) {
@@ -102,6 +105,8 @@ function boundsOf(elements) {
 export function parseGDS(arrayBuffer) {
   const view = new DataView(arrayBuffer),
     u8 = new Uint8Array(arrayBuffer);
+  let ended = false,
+    inElement = false;
   let pos = 0,
     currentCell = null,
     currentElement = null;
@@ -119,7 +124,26 @@ export function parseGDS(arrayBuffer) {
       start = pos + 4,
       end = pos + len,
       data = u8.slice(start, end);
-    if (type === REC.ENDLIB) break;
+    if (type === REC.ENDLIB) {
+      if (currentCell || inElement || len !== 4)
+        throw Error('Invalid GDS ENDLIB before ENDSTR or ENDEL.');
+      ended = true;
+      break;
+    }
+    // Track even non-mask elements (TEXT, NODE, BOX) so EOF or a new
+    // structure cannot implicitly close a partially received element.
+    if ([REC.BOUNDARY, REC.PATH, REC.SREF, REC.AREF, 0x0c, 0x14, 0x15, 0x2d].includes(type)) {
+      if (inElement || !currentCell)
+        throw Error('Invalid GDS element outside a structure or missing ENDEL.');
+      inElement = true;
+    } else if (type === REC.ENDEL) {
+      if (!inElement) throw Error('Unexpected GDS ENDEL.');
+      inElement = false;
+    } else if (type === REC.BGNSTR && currentCell) {
+      throw Error('Missing GDS ENDSTR.');
+    } else if (type === REC.ENDSTR && (inElement || !currentCell)) {
+      throw Error('Invalid GDS ENDSTR or missing ENDEL.');
+    }
     if (type === REC.UNITS && data.length >= 16) {
       userUnitsPerDbu = real8(data.slice(0, 8));
       metersPerDbu = real8(data.slice(8, 16));
@@ -150,6 +174,7 @@ export function parseGDS(arrayBuffer) {
         layer: 0,
         datatype: 0,
         width: 0,
+        pathType: 0,
         points: [],
         name: '',
         mag: 1,
@@ -163,7 +188,16 @@ export function parseGDS(arrayBuffer) {
     } else if (type === REC.DATATYPE && currentElement) {
       currentElement.datatype = i16(view, start);
     } else if (type === REC.WIDTH && currentElement) {
-      currentElement.width = Math.abs(i32(view, start)) * dbuToMicron;
+      const signedWidth = i32(view, start);
+      currentElement.width = Math.abs(signedWidth) * dbuToMicron;
+      currentElement.absoluteWidth = signedWidth < 0;
+    } else if (type === REC.PATHTYPE && currentElement?.kind === 'path') {
+      currentElement.pathType = i16(view, start);
+      if (![0, 1, 2, 4].includes(currentElement.pathType))
+        throw Error('Unsupported GDS PATHTYPE ' + currentElement.pathType + '.');
+    } else if ((type === REC.BGNEXTN || type === REC.ENDEXTN) && currentElement?.kind === 'path') {
+      currentElement[type === REC.BGNEXTN ? 'beginExtension' : 'endExtension'] =
+        i32(view, start) * dbuToMicron;
     } else if (type === REC.SNAME && currentElement) {
       currentElement.name = ascii(data);
     } else if (type === REC.STRANS && currentElement) {
@@ -191,6 +225,7 @@ export function parseGDS(arrayBuffer) {
     }
     pos += len;
   }
+  if (!ended) throw Error('Truncated GDS file: missing ENDLIB.');
   if (!cells.size) throw new Error('No structures were found in this GDS file.');
   const referenced = new Set();
   for (const c of cells.values())
@@ -210,6 +245,30 @@ export function parseGDS(arrayBuffer) {
       hasPhysicalUnits,
     },
   };
+}
+
+// Type 4 specifies explicit straight extensions. Resolve them in world
+// coordinates so the flattened path can use normal flush caps everywhere.
+function applyPathExtensions(points, begin, end) {
+  if (!Number.isFinite(begin) || !Number.isFinite(end) || points.length < 2)
+    throw Error('Missing PATH extension or endpoint.');
+  const last = points.length - 1;
+  function extended(point, neighbor, distance) {
+    const dx = point[0] - neighbor[0],
+      dy = point[1] - neighbor[1],
+      length = Math.hypot(dx, dy);
+    if (!length || length + distance <= 0)
+      throw Error('Unsupported PATH extension beyond an adjacent vertex.');
+    return [point[0] + (distance * dx) / length, point[1] + (distance * dy) / length];
+  }
+  if (
+    last === 1 &&
+    Math.hypot(points[0][0] - points[1][0], points[0][1] - points[1][1]) + begin + end <= 0
+  )
+    throw Error('PATH extensions collapse its centerline.');
+  const firstPoint = extended(points[0], points[1], begin);
+  points[last] = extended(points[last], points[last - 1], end);
+  points[0] = firstPoint;
 }
 
 export function flattenGDS(parsed, rootName) {
@@ -254,6 +313,7 @@ export function flattenGDS(parsed, rootName) {
           out.push({
             kind: 'polygon',
             sourceCell: name,
+            ancestors: stack,
             layer: e.layer,
             datatype: e.datatype,
             points: e.points.map((p) => affinePoint(matrix, p)),
@@ -264,12 +324,17 @@ export function flattenGDS(parsed, rootName) {
         const sx = Math.hypot(matrix[0], matrix[1]),
           sy = Math.hypot(matrix[2], matrix[3]),
           scale = (sx + sy) / 2,
-          width = e.width * scale;
+          width = e.absoluteWidth ? e.width : e.width * scale;
+        if (e.pathType === 4)
+          applyPathExtensions(pts, e.beginExtension * scale, e.endExtension * scale);
         const target = width > 0 ? out : linework;
         consumeBudget();
         target.push({
           kind: 'path',
           sourceCell: name,
+          ancestors: stack,
+          ...(e.pathType == null ? {} : { pathType: e.pathType === 4 ? 0 : e.pathType }),
+          ...(e.absoluteWidth ? { absoluteWidth: true } : {}),
           layer: e.layer,
           datatype: e.datatype,
           points: pts,

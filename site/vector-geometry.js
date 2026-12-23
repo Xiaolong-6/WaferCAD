@@ -284,36 +284,46 @@ export function bufferMulti(geom, radius, segments = 28, keepSegment = null) {
   return unionGeometries(parts);
 }
 
-function segmentEdgeT(a, b, c, d) {
+// A fixed tolerance on t changes the physical resolution when A–B is
+// extended. Retain the geometry tolerance in µm, with a roundoff floor.
+export function lineParameterTolerance(a, b) {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  return Math.max(16 * Number.EPSILON, Math.min(1e-7, 1e-9 / length));
+}
+
+function segmentEdgeT(a, b, c, d, tolerance) {
   const rx = b[0] - a[0],
     ry = b[1] - a[1],
     sx = d[0] - c[0],
     sy = d[1] - c[1];
   const den = rx * sy - ry * sx;
-  if (Math.abs(den) < EPS) return null;
+  if (Math.abs(den) <= 8 * Number.EPSILON * (Math.abs(rx * sy) + Math.abs(ry * sx))) return null;
   const qx = c[0] - a[0],
     qy = c[1] - a[1];
   const t = (qx * sy - qy * sx) / den;
   const u = (qx * ry - qy * rx) / den;
-  return t > EPS && t < 1 - EPS && u > -EPS && u < 1 + EPS ? t : null;
+  if (t <= tolerance || t >= 1 - tolerance) return null;
+  const edgeTolerance = lineParameterTolerance(c, d);
+  return u >= -edgeTolerance && u <= 1 + edgeTolerance ? t : null;
 }
 
 export function lineIntervalsInMulti(a, b, geom) {
+  const tolerance = lineParameterTolerance(a, b);
   const ts = [0, 1];
   for (const poly of geom || [])
     for (const ring of poly) {
       for (let i = 1; i < ring.length; i++) {
-        const t = segmentEdgeT(a, b, ring[i - 1], ring[i]);
+        const t = segmentEdgeT(a, b, ring[i - 1], ring[i], tolerance);
         if (t != null) ts.push(t);
       }
     }
   ts.sort((x, y) => x - y);
-  const unique = ts.filter((t, i) => i === 0 || Math.abs(t - ts[i - 1]) > 1e-7);
+  const unique = [];
+  for (const t of ts) if (!unique.length || t - unique.at(-1) > tolerance) unique.push(t);
   const intervals = [];
   for (let i = 1; i < unique.length; i++) {
     const t0 = unique[i - 1],
       t1 = unique[i];
-    if (t1 - t0 < 1e-7) continue;
     const tm = (t0 + t1) / 2;
     const p = [a[0] + (b[0] - a[0]) * tm, a[1] + (b[1] - a[1]) * tm];
     if (pointInMulti(p, geom)) intervals.push([t0, t1]);
