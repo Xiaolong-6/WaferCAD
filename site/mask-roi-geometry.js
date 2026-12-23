@@ -245,7 +245,7 @@ export function resizeMaskRoiFromHandle(roi, handle, point) {
   };
 }
 
-export function maskRoiWorldGeometry(roi, transform = {}, circleSegments = 96) {
+export function maskRoiWorldGeometry(roi, transform = {}) {
   const shape = normalizeMaskRoi(roi);
   if (!shape) return null;
   if (shape.type === 'square') {
@@ -258,15 +258,20 @@ export function maskRoiWorldGeometry(roi, transform = {}, circleSegments = 96) {
 
   const center = maskLocalToWorld(shape.c, transform),
     scale = Math.max(1e-12, Math.abs(Number(transform.scale) || 1)),
-    steps = Math.max(16, Number(circleSegments) || 96),
+    // Bound the physical sagitta to 1 nm until the 4096-edge budget.
+    // The multiple of four keeps all axis extrema on the same closed ring.
+    radius = shape.r * scale,
+    stepAngle = Math.acos(1 - Math.min(1, 0.001 / radius)),
+    steps = Math.min(4096, Math.max(96, 4 * Math.ceil(Math.PI / (4 * stepAngle)))),
     ring = [];
-  for (let index = 0; index <= steps; index++) {
+  for (let index = 0; index < steps; index++) {
     const angle = (index / steps) * Math.PI * 2;
     ring.push([
       center[0] + Math.cos(angle) * shape.r * scale,
       center[1] + Math.sin(angle) * shape.r * scale,
     ]);
   }
+  ring.push([...ring[0]]);
   return [[ring]];
 }
 

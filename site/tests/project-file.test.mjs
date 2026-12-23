@@ -1520,3 +1520,104 @@ test('Explicit stable-scale morphology survives file and Recovery packing with l
   invalid.model.regions[0].stack[0].frontSurface.morphology = 'stochastic-v3';
   assert.throws(() => validateProjectFile(invalid), /morphology/);
 });
+
+test('Export preserves linked Implant and dopant overlap, including historical array intervals', async () => {
+  const { createModel, applyOperation } = await import('../model.js');
+  const { findDopantPolarityOverlaps } = await import('../dopant-regions.js');
+  const { createRectangularGridArrayModel } = await import('../model-array-construction.js');
+  const vector = await import('../vector-geometry.js');
+  const source = migrateProjectFile(validProject());
+  const seed = createModel({ shape: 'rect', width: 2, height: 2, thickness: 2 });
+  const live = structuredClone(seed);
+  for (const [dopantPolarity, dopantRole, depthStart, thickness] of [
+    ['donor', 'source-drain', 0, 0.01],
+    ['acceptor', 'body', 0.00997, 0.02],
+  ]) {
+    const result = applyOperation(live, {
+      type: 'implant',
+      area: live.boundary,
+      face: 'front',
+      dopantHostLayerId: 'base',
+      dopantPolarity,
+      dopantRole,
+      depthStart,
+      thickness,
+    });
+    assert.ok(result.changed, result.error);
+  }
+  source.model = live;
+  const roundTrip = async (project) => {
+    const { mode, stored } = prepareProjectForExport(project);
+    assert.equal(mode, 'lossless');
+    return readProjectFile(new Blob([JSON.stringify(stored)]));
+  };
+  const reopened = await roundTrip(source);
+  const dopant = reopened.model.dopantRegions[1];
+  assert.equal(dopant.depthStartUm, 0.00997);
+  assert.equal(
+    reopened.model.implants.find((i) => i.id === dopant.sourceImplantId).depthStart,
+    dopant.depthStartUm,
+  );
+  assert.equal(findDopantPolarityOverlaps(reopened.model, vector).length, 1);
+
+  const history = structuredClone(source);
+  const array = createRectangularGridArrayModel(seed, {
+    kind: 'rect-grid',
+    rows: 1,
+    columns: 2,
+    pitchX: 2,
+    pitchY: 2,
+    activeSites: 2,
+  });
+  history.model = array;
+  source.model = structuredClone(seed);
+  const standalone = structuredClone(live.dopantRegions[1]);
+  delete standalone.sourceImplantId;
+  array.array.templates[0].model.dopantRegions = [standalone];
+  source.snapshots = [
+    { id: 'array', name: 'Array', createdAt: '2026-10-08T00:00:00Z', state: history },
+  ];
+  for (const field of ['depthStartUm', 'depthEndUm', 'sourceZ']) {
+    Object.assign(standalone, { sourceZ: 1, depthStartUm: 0.01, depthEndUm: 0.02 });
+    standalone[field] -= 0.00003;
+    const saved = await roundTrip(source);
+    assert.deepEqual(saved.snapshots[0].state.model.array.templates[0].model.dopantRegions, [
+      standalone,
+    ]);
+  }
+});
+
+test('T-CMOS File Mask presentation survives load, snapshot, export and reopen', async () => {
+  const { createProjectStateController } =
+    await import('../controllers/project-state-controller.js');
+  const project = await readProjectFile(
+    new Blob([
+      readFileSync(new URL('../examples/tcmos-ternary-inverter-130nm.wafercad', import.meta.url)),
+    ]),
+  );
+  const state = {};
+  const controller = createProjectStateController({
+    ensureHierarchy() {},
+    setSectionEditEnabled() {},
+    getState: () => state,
+    applyState: (next) => Object.assign(state, next),
+    getSnapshotRecords: () => project.snapshots,
+    getSnapshotBranchState: () => project.snapshotBranches,
+  });
+  const expected = structuredClone(project.layout);
+  assert.equal(expected.maskPresentation.layers.length, 8);
+  controller.loadProjectSnapshot(project);
+  const { stored } = prepareProjectForExport(controller.buildProjectSnapshot(true));
+  const reopened = await readProjectFile(new Blob([JSON.stringify(stored)]));
+  assert.deepEqual(reopened.layout.maskPresentation, expected.maskPresentation);
+  assert.equal(reopened.layout.elements.length, 232);
+  assert.equal(reopened.snapshotBranches.nodes.length, project.snapshotBranches.nodes.length);
+  for (const [i, element] of expected.elements.entries()) {
+    const points = reopened.layout.elements[i].points;
+    assert.equal(points.length, element.points.length);
+    for (const [j, point] of element.points.entries()) {
+      for (const axis of [0, 1])
+        assert.ok(Math.abs(point[axis] - points[j][axis]) <= PROJECT_LENGTH_QUANTUM_UM / 2 + 1e-12);
+    }
+  }
+});

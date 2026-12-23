@@ -1,10 +1,12 @@
+import { maskExportCellSelected } from '../mask-cell-scope.js';
+import { maskPathGeometry } from '../mask-path.js';
 import { isArrayModel, arrayParts } from '../model-array.js';
 import { layerById, modelBoundsZ } from '../model.js';
 import { sectionContours, sectionSlices, surfaceGroups } from '../model-view-geometry.js';
 import { sectorBoundaryPoints } from '../roi-editor.js';
 import { drawMaskGeometry } from '../draw-mask-geometry.js';
 import { maskRoiWorldGeometry, multiBounds } from '../mask-roi-geometry.js';
-import { bufferPolyline, intersection, isEmpty } from '../vector-geometry.js';
+import { intersection, isEmpty } from '../vector-geometry.js';
 import { roughVisualBoundsZ } from '../surface-rendering.js';
 import { SCIENTIFIC_CANVAS_BACKGROUND } from '../scientific-canvas-background.js';
 import { DOWNLOAD_URL_REVOKE_DELAY_MS } from '../project-io.js';
@@ -208,6 +210,7 @@ export function createExportController({
     return new Set([...($(id)?.selectedOptions || [])].map((option) => option.value));
   }
 
+  let lastExportScope = null;
   function syncMaskExportOptions() {
     const { layout, maskSourceMode, activeCell, selectedLayerKeys } = getState(),
       cellsSelect = $('maskExportCells'),
@@ -220,12 +223,16 @@ export function createExportController({
     drawNote.hidden = !draw;
     if (draw) return;
 
-    const oldCells = selectedOptions('maskExportCells'),
-      oldLayers = selectedOptions('maskExportLayers'),
+    const key = JSON.stringify([activeCell, ...(selectedLayerKeys || [])]);
+    const unchanged = lastExportScope?.layout === layout && lastExportScope.key === key;
+    lastExportScope = { layout, key };
+    const oldCells = unchanged ? selectedOptions('maskExportCells') : new Set(),
+      oldLayers = unchanged ? selectedOptions('maskExportLayers') : new Set(),
       cells = new Set(),
       layers = new Map();
     for (const element of [...(layout.elements || []), ...(layout.linework || [])]) {
       cells.add(element.sourceCell || layout.root || 'ROOT');
+      for (const ancestor of element.ancestors || []) cells.add(ancestor);
       layers.set(layerKey(element.layer, element.datatype), `${element.layer}/${element.datatype}`);
     }
 
@@ -270,7 +277,7 @@ export function createExportController({
     const { layout, maskTransform, maskSourceMode, drawMask, maskRoi } = getState(),
       roiTransform =
         maskSourceMode === 'file' ? maskTransform : { x: 0, y: 0, scale: 1, rotation: 0 },
-      roiGeometry = maskRoi ? maskRoiWorldGeometry(maskRoi, roiTransform, 128) : null,
+      roiGeometry = maskRoi ? maskRoiWorldGeometry(maskRoi, roiTransform) : null,
       cells = selectedOptions('maskExportCells'),
       layers = selectedOptions('maskExportLayers');
     if (maskSourceMode === 'file' && (!cells.size || !layers.size)) {
@@ -361,7 +368,7 @@ export function createExportController({
       height = Math.max(2, rect.height),
       roiTransform =
         maskSourceMode === 'file' ? maskTransform : { x: 0, y: 0, scale: 1, rotation: 0 },
-      roiGeom = maskRoi ? maskRoiWorldGeometry(maskRoi, roiTransform, 128) : null,
+      roiGeom = maskRoi ? maskRoiWorldGeometry(maskRoi, roiTransform) : null,
       view = maskView(width, height, roiGeom),
       map = (point) => worldToCanvas(point, view),
       cells = selectedOptions('maskExportCells'),
@@ -386,7 +393,7 @@ export function createExportController({
         const key = layerKey(element.layer, element.datatype);
         if (
           !Array.isArray(element.points) ||
-          !cells.has(element.sourceCell || layout.root || 'ROOT') ||
+          !maskExportCellSelected(element, cells, layout.root) ||
           !layers.has(key)
         )
           continue;
@@ -395,11 +402,10 @@ export function createExportController({
           element.kind === 'polygon'
             ? [[element.points.map(maskPoint)]]
             : element.kind === 'path' && Number(element.width) > 0
-              ? bufferPolyline(
+              ? maskPathGeometry(
                   element.points.map(maskPoint),
-                  (Number(element.width) * Math.abs(maskTransform.scale || 1)) / 2,
-                  28,
-                  false,
+                  Number(element.width) * Math.abs(maskTransform.scale || 1),
+                  element.pathType,
                 )
               : [];
         if (roiGeom && !isEmpty(geometry)) geometry = intersection(geometry, roiGeom);
@@ -416,7 +422,7 @@ export function createExportController({
         if (
           !Array.isArray(element.points) ||
           element.points.length < 2 ||
-          !cells.has(element.sourceCell || layout.root || 'ROOT') ||
+          !maskExportCellSelected(element, cells, layout.root) ||
           !layers.has(key)
         )
           continue;
@@ -425,7 +431,7 @@ export function createExportController({
           width =
             Math.abs(Number(element.width) || 0) * Math.abs(Number(maskTransform?.scale) || 1);
         if (roiGeom && width > 0) {
-          const geometry = intersection(bufferPolyline(points, width / 2, 28, false), roiGeom);
+          const geometry = intersection(maskPathGeometry(points, width, element.pathType), roiGeom);
           if (!isEmpty(geometry)) {
             body += `<path d="${svgPathFromMulti(geometry, map)}" fill="${layerColor(
               key,

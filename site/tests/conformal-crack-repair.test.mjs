@@ -56,3 +56,53 @@ test('Conformal does not assign a boolean-retry crack across two valid material 
     globalThis.polygonClipping = kernel;
   }
 });
+
+test('real through-holes retain their center and their Base exclusion at any wafer scale', async () => {
+  const { baseCoverageState } = await import('../model.js');
+  const { pointInMulti, intersection } = await import('../vector-geometry.js');
+  const { uncoveredDomain } = await import('../process-topology.js');
+  for (const width of [632, 633, 1000, 10000, 100000]) {
+    const model = createModel({ shape: 'rect', width, height: width, thickness: 0.1 });
+    const side = width === 100000 ? 1 : 0.02;
+    const thickness = width === 100000 ? 0.1 : 0.001;
+    const hole = rectMulti(side, side);
+    const etched = applyOperation(model, { type: 'etch', thickness: 0.1, area: hole });
+    assert.equal(etched.changed, true);
+    assert.equal(baseCoverageState(model), 'partial');
+    const coat = applyOperation(model, {
+      type: 'add',
+      growth: 'conformal',
+      thickness,
+      area: model.boundary,
+    });
+    assert.equal(coat.changed, true, coat.error);
+    validateProcessModel(model);
+    const remaining = uncoveredDomain(model);
+    assert.ok(pointInMulti([0, 0], remaining));
+    assert.ok(Math.abs(geometryArea(remaining) - (side - 2 * thickness) ** 2) < 1e-10);
+    for (const region of model.regions) {
+      if (region.stack.some((s) => s.layerId === 'base')) {
+        assert.equal(intersection(region.geom, hole).length, 0, 'No substrate regrowth');
+      }
+    }
+  }
+});
+
+test('a through-hole smaller than one ULP of the wafer area still makes Base partial', async () => {
+  const { baseCoverageState } = await import('../model.js');
+  const { uncoveredDomain } = await import('../process-topology.js');
+  for (const side of [0.002, 0.0025]) {
+    const model = createModel({ shape: 'rect', width: 300000, height: 300000, thickness: 0.1 });
+    assert.equal(baseCoverageState(model), 'full');
+    const result = applyOperation(model, {
+      type: 'etch',
+      thickness: 0.1,
+      area: rectMulti(side, side),
+    });
+    assert.equal(result.changed, true);
+    validateProcessModel(model);
+    assert.equal(geometryArea(model.regions[0].geom), geometryArea(model.boundary));
+    assert.ok(Math.abs(geometryArea(uncoveredDomain(model)) - side ** 2) < 1e-14);
+    assert.equal(baseCoverageState(model), 'partial');
+  }
+});

@@ -126,6 +126,18 @@ function normalizeEtchSurface(value, etchDepthUm) {
   };
 }
 
+// History owns Draw shapes in each Step's workspace state. Record Manual
+// needs a standalone Recipe, including the original (unculled) source when
+// the Step was replayed from another state. Never modify the History node.
+export function recordedRecipeMask(operation, drawMask) {
+  const context = operation.replay?.maskContext || operation.maskContext;
+  const area = operation.replay?.areaMode || operation.areaMode || 'full';
+  if (area !== 'full' && context?.sourceMode === 'draw' && !context.drawMask) {
+    return structuredClone({ ...context, drawMask });
+  }
+  return structuredClone(context || null);
+}
+
 function normalizeMask(mask) {
   if (mask == null) return null;
   if (typeof mask === 'string') {

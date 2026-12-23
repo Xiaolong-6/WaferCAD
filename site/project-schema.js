@@ -1085,6 +1085,12 @@ function validateLayoutElement(element, path, budget) {
   assertObject(element, path);
   if (!['polygon', 'path'].includes(element.kind)) fail(`${path}.kind`, 'must be polygon or path.');
   assertString(element.sourceCell, `${path}.sourceCell`, { max: 512 });
+  if (element.ancestors !== undefined) {
+    const chain = assertArray(element.ancestors, `${path}.ancestors`, 32);
+    chain.forEach((name, index) => assertString(name, `${path}.ancestors[${index}]`));
+    if (new Set([...chain, element.sourceCell]).size !== chain.length + 1)
+      fail(path, 'contains a recursive cell path.');
+  }
   assertInteger(element.layer, `${path}.layer`);
   assertInteger(element.datatype, `${path}.datatype`);
   validatePointArray(element.points, `${path}.points`, {
@@ -1093,6 +1099,10 @@ function validateLayoutElement(element, path, budget) {
   });
   if (element.kind === 'path') {
     assertLength(element.width, `${path}.width`);
+    if (element.pathType !== undefined && ![0, 1, 2].includes(element.pathType))
+      fail(path, 'has an unsupported PATH type.');
+    if (element.absoluteWidth !== undefined && typeof element.absoluteWidth !== 'boolean')
+      fail(path, 'has invalid absolute width metadata.');
   }
 }
 

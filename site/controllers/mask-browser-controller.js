@@ -1,3 +1,4 @@
+import { maskElementInScope } from '../mask-cell-scope.js';
 import { availableSelectedLayers } from '../view-interactions.js';
 
 export function createMaskBrowserController({
@@ -92,7 +93,7 @@ export function createMaskBrowserController({
 
   function selectedElement(element) {
     return (
-      activeScopeCells().has(element.sourceCell) &&
+      maskElementInScope(element, getActiveCell(), activeScopeCells()) &&
       getSelectedLayerKeys().has(layerKey(element.layer, element.datatype))
     );
   }

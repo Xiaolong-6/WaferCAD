@@ -111,3 +111,10 @@ The standalone runners are:
 - `scripts/klayout-ui-compat.mjs`
 
 When updating the pinned KLayout revision, review newly added or changed upstream negative tests before changing the expected-rejection list. Do not convert an upstream-defined malformed sample into a WaferCAD PASS merely to make the corpus green.
+
+## Mask interchange invariants
+
+- An import must reach GDSII ENDLIB after all structures and elements close, or a full 256-byte OASIS END. A valid prefix cannot replace the active mask. Zero padding after GDSII ENDLIB remains supported.
+- Flattened occurrences retain their cell ancestry. Selecting a parent includes its own placements of a shared child and excludes placements reached through sibling branches. The mask browser, Process, History replay and export use that scope. Older saved layouts without ancestry retain name-based selection. Reimport the original layout to recover placement provenance.
+- GDSII PATH records use flush, round and extended square ends for PATHTYPE 0, 1 and 2. Type 4 resolves explicit end extensions into flush endpoints. Negative WIDTH holds the absolute physical width under reference magnification. These follow [Calma GDSII Stream Format 5.1](https://bitsavers.org/pdf/calma/GDS_II_Stream_Format_5.1_Aug84.pdf), records 15, 33, 48 and 49. Interior joins remain rounded in the geometric emulator. OASIS exports round ends as polygons. Unrepresentable positive widths must fail export before they turn into non-operable linework.
+- Circular Mask ROI selection, Process and export use the same inscribed polygon. The subdivision targets a maximum radial error of 1 nm with 96–4096 edges. At the cap, the bound is the physical radius multiplied by `1 − cos(π / 4096)`. A valid off-base mask inverts to the entire base if no ROI is active. An empty source has no operable area in either mode.

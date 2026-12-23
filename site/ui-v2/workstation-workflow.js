@@ -723,8 +723,8 @@ export function createWorkstationWorkflow({ store, workstation, readOnly = false
     getHistoricalStepEdit: mutation.currentEdit,
     getHistoricalStepInsert: mutation.currentInsert,
     clearBaseRevertSnapshot: () => domain?.clearBaseRevert(),
-    recordProcessOperation: (operation) => {
-      recipe?.recordManualOperation(operation);
+    recordProcessOperation: (operation, drawMask) => {
+      recipe?.recordManualOperation(operation, drawMask);
       history.recordOperation(operation);
       dirty();
       project?.renderSnapshots();

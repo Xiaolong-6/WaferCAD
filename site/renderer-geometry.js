@@ -1,3 +1,4 @@
+import { glbCapGroups } from './glb-export-precision.js';
 import { isArrayModel } from './model-array.js';
 import { buildArrayRenderPlan } from './model-array-rendering.js';
 import { canonicalLineInterval, lineIntervalKey, localParameterAtLineT } from './line-intervals.js';
@@ -240,7 +241,8 @@ export function buildRenderSurfacePlan(model, clip = null) {
   const plan = isArrayModel(model)
       ? buildArrayRenderPlan(visibleMaterialModel(model), clip, buildRenderSurfacePlan)
       : ownedMaterialSurfacesFromTopology(visibleMaterialModel(model), clip),
-    decorated = decorateRoughSurfaceBoundaries(plan.caps, plan.sidewalls),
+    // Build the shared plan before assigning cap indices to rough profiles.
+    decorated = decorateRoughSurfaceBoundaries(plan.caps.flatMap(glbCapGroups), plan.sidewalls),
     result = {
       ...plan,
       ...decorated,

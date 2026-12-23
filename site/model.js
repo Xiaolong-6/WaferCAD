@@ -1,3 +1,4 @@
+import { stateValuesEqual } from './state-equality.js';
 import { indexedIntersectionInputs } from './process-boundary-index.js';
 import { addQualitativeDopantRegion, resolveQualitativeDopantRegion } from './dopant-regions.js';
 import { adaptiveReleaseDepthBands } from './isotropic-release-oracle.js';
@@ -153,31 +154,22 @@ export function layerPresent(model, layerId) {
 
 export function baseCoverageState(model) {
   if (isArrayModel(model)) {
-    const costs = new Map(
-      model.array.templates.map((t) => [
-        t.id,
-        t.model.regions.reduce(
-          (sum, r) => sum + (r.stack.some((s) => s.layerId === 'base') ? geometryArea(r.geom) : 0),
-          0,
-        ),
-      ]),
-    );
-    const area = model.array.instances.reduce((sum, i) => sum + costs.get(i.templateId), 0);
-    if (area <= 1e-12) return 'removed';
-    const domain = geometryArea(model.boundary);
-    return area >= domain - Math.max(1e-9, domain * 1e-9) ? 'full' : 'partial';
+    const states = new Set(referencedModelParts(model).map(baseCoverageState));
+    if (states.size === 0) return 'removed';
+    return states.size === 1 ? states.values().next().value : 'partial';
   }
-  let baseArea = 0;
-  for (const region of model?.regions || []) {
-    if ((region.stack || []).some((segment) => segment.layerId === 'base')) {
-      baseArea += geometryArea(region.geom);
-    }
-  }
-  if (baseArea <= 1e-12) return 'removed';
-
-  const domainArea = geometryArea(model.boundary),
-    tolerance = Math.max(1e-9, domainArea * 1e-9);
-  return baseArea >= domainArea - tolerance ? 'full' : 'partial';
+  const regions = (model?.regions || []).filter((r) => r.stack.some((s) => s.layerId === 'base'));
+  if (!regions.length) return 'removed';
+  if (regions.length < model.regions.length) return 'partial';
+  // A pristine or uniformly coated base has a single exact copy of the
+  // boundary. Only this geometry comparison can skip the coverage query.
+  if (regions.length === 1 && stateValuesEqual(regions[0].geom, model.boundary)) return 'full';
+  const domain = geometryArea(model.boundary);
+  const deficit = domain - regions.reduce((a, r) => a + geometryArea(r.geom), 0);
+  if (deficit > Math.max(1e-9, domain * 1e-9)) return 'partial';
+  // A real via can be smaller than one ULP of the wafer area. Even a
+  // floating-point deficit of exactly zero needs a local geometry check.
+  return isEmpty(uncoveredDomain(model)) ? 'full' : 'partial';
 }
 
 export function exposedLayerIds(model, area = model?.boundary, face = 'front') {
@@ -938,19 +930,25 @@ function conformalSourcePatchesBeforeCoating(model, active, face, amount) {
   // Capture the physical exposed surfaces before the new film is clipped by a
   // process mask. Sidewalls must originate from real topography/step
   // boundaries, not from the artificial XY edge introduced by active.
+  const whole = isEmpty(difference(model.boundary, active));
+  const windows = whole ? [active] : active.map((polygon) => [polygon]);
   return exposedSurfaceGroups(model, {
     face,
     clip: model.boundary,
     preserveOppositeZ: true,
-  })
-    .filter(({ geom }) => !isEmpty(intersection(geom, active)))
-    .map(({ z, oppositeZ, connectedZ, appearance, geom }) => ({
-      z: face === 'front' ? z + amount : z - amount,
-      oppositeZ,
-      connectedZ,
-      appearance,
-      geom,
-    }));
+  }).flatMap(({ z, oppositeZ, connectedZ, appearance, geom }) =>
+    windows
+      .filter((window) => whole || !isEmpty(intersection(geom, window)))
+      .map((window) => ({
+        z: face === 'front' ? z + amount : z - amount,
+        oppositeZ,
+        connectedZ,
+        appearance,
+        geom,
+        window,
+        whole,
+      })),
+  );
 }
 
 function conformalSidewallStack(
@@ -1172,13 +1170,12 @@ function applyConformalCoating(model, active, layerId, amount, face) {
   // Normalize a checked partition before true through-void detection and
   // repeated offset construction. A numerical slit must not receive a full-
   // depth film, and fractional shared edges must use one persistence grid.
-  if (
-    processPartitionHasFractionalBoundary(model.regions) ||
-    classifyCoverageVoids(model, {
-      crackTolerance: COVERAGE_CRACK_TOLERANCE_UM,
-    }).cracks.length
-  ) {
+  let coverage = processPartitionHasFractionalBoundary(model.regions)
+    ? null
+    : classifyCoverageVoids(model, { crackTolerance: COVERAGE_CRACK_TOLERANCE_UM });
+  if (!coverage || coverage.cracks.length) {
     model.regions = canonicalizeProcessPartition(model, model.regions, 'Conformal');
+    coverage = classifyCoverageVoids(model, { crackTolerance: COVERAGE_CRACK_TOLERANCE_UM });
   }
 
   // Capture the source topography before the horizontal coating is clipped to
@@ -1192,11 +1189,14 @@ function applyConformalCoating(model, active, layerId, amount, face) {
   // Keep the pre-coating void domain. A conformal film is allowed to occupy
   // empty trench / through-hole space next to an exposed wall; ordinary
   // splitByArea() only visits existing material regions.
-  // A complete Base has no eligible physical void-walls. Avoid another
-  // preliminary Boolean uncovered query in this case: a retry can invent a
-  // false void between valid material owners before final repair can run.
-  // Post-process coverage is still checked for new physical gaps.
-  const originalVoids = baseCoverageState(model) === 'full' ? [] : uncoveredGeometryRaw(model);
+  // Keep the actual pre-coating voids independently of the global Base area.
+  // A tiny contact hole on a large wafer can be smaller than its area tolerance.
+  // Exclude numerical cracks and verify ownership before growing void walls.
+  let originalVoids = coverage.voids.flatMap((item) => item.geom);
+  for (const region of model.regions) {
+    if (isEmpty(originalVoids)) break;
+    originalVoids = difference(originalVoids, region.geom);
+  }
   let uncovered = cloneGeom(originalVoids);
 
   // Stage 1: coat every exposed horizontal surface in the selected area.
@@ -1207,9 +1207,14 @@ function applyConformalCoating(model, active, layerId, amount, face) {
   // mask opening still receive conformal coverage while the mask edge remains a
   // hard clip.
   for (const source of sources) {
-    for (const rawBand of conformalBoundaryBands(source.geom, amount, active)) {
+    for (const rawBand of conformalBoundaryBands(source.geom, amount, source.window, {
+      restrictEdges: !source.whole,
+    })) {
       // Use one persistence-grid band for both the hit and its complement.
-      const band = intersection(intersection(snapProcessGeometry(rawBand), active), model.boundary);
+      const band = intersection(
+        intersection(snapProcessGeometry(rawBand), source.window),
+        model.boundary,
+      );
       if (isEmpty(band)) continue;
 
       // Topology v2 classifies this symmetric edge band once. Equal-height

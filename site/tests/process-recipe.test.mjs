@@ -4,6 +4,7 @@ import {
   normalizeProcessRecipe,
   normalizeRecipeBase,
   parseProcessRecipeSource,
+  recordedRecipeMask,
   recipeLengthUm,
   serializeProcessRecipe,
 } from '../process-recipe.js';
@@ -326,4 +327,27 @@ test('angled recipe validation rejects invalid incidence and non-Direct modes', 
       ),
     );
   }
+});
+
+test('Record Manual captures the saved Draw source for independent array Recipe playback', async () => {
+  const { validateRecipeExecution } = await import('../process-recipe-preflight.js');
+  const op = {
+    replay: { areaMode: 'mask', maskContext: { sourceMode: 'draw', arrayRepeat: true, roi: null } },
+  };
+  const source = {
+    nextShapeId: 2,
+    shapes: [{ type: 'rect', id: 'shape-1', a: [-1, -1], b: [1, 1] }],
+  };
+  const mask = recordedRecipeMask(op, source);
+  source.shapes.length = 0;
+  assert.equal(op.replay.maskContext.drawMask, undefined);
+  const recipe = normalizeProcessRecipe({
+    steps: [
+      { command: 'deposit', params: { area: 'mask', mask, material: 'Probe', thickness: 0.1 } },
+    ],
+  });
+  const restored = parseProcessRecipeSource(serializeProcessRecipe(recipe));
+  assert.equal(restored.steps[0].params.mask.arrayRepeat, true);
+  assert.deepEqual(restored.steps[0].params.mask.drawMask.shapes[0].b, [1, 1]);
+  assert.deepEqual(validateRecipeExecution(restored.steps).errors, []);
 });

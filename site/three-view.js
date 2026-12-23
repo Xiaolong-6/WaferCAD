@@ -8,6 +8,7 @@ import {
   glbCapLocalOrigin,
   glbLocalFloat32Positions,
   glbSidewallLocalOrigin,
+  glbSidewallGroups,
 } from './glb-export-precision.js';
 import {
   electricalDisplaySolidForLod,
@@ -5601,24 +5602,33 @@ diffuseColor.a *= waferCadAlphaScale;`,
 
       throwIfAborted();
       const sidewallsByLayer = new Map();
-      let instancedSidewallIndex = 0;
-      for (const sidewall of surfacePlan.sidewalls) {
-        if (sidewall.instanceTranslations) {
-          const parts = sidewall.parts || [sidewall],
-            origin = glbSidewallLocalOrigin(parts);
+      function exportWalls(parts, layerId, translations) {
+        for (const batch of glbSidewallGroups(parts)) {
+          throwIfAborted();
+          const origin = glbSidewallLocalOrigin(batch);
           addExportMesh(
             geometryFromSidewallParts(
-              parts,
+              batch,
               0,
               exportBoundaryProfiles,
               null,
               physicalExportPolicy,
               origin,
             ),
-            sidewall.layerId,
+            layerId,
             ' · sidewalls',
-            sidewall.instanceTranslations,
+            translations,
             origin,
+          );
+        }
+      }
+      let instancedSidewallIndex = 0;
+      for (const sidewall of surfacePlan.sidewalls) {
+        if (sidewall.instanceTranslations) {
+          exportWalls(
+            sidewall.parts || [sidewall],
+            sidewall.layerId,
+            sidewall.instanceTranslations,
           );
           if (++instancedSidewallIndex % 8 === 0) await yieldToUi();
           continue;
@@ -5633,22 +5643,7 @@ diffuseColor.a *= waferCadAlphaScale;`,
         throwIfAborted();
         // Bound peak JS/typed-array allocation and yield between independent chunks.
         for (let offset = 0; offset < parts.length; offset += 256) {
-          const batch = parts.slice(offset, offset + 256),
-            origin = glbSidewallLocalOrigin(batch);
-          addExportMesh(
-            geometryFromSidewallParts(
-              batch,
-              0,
-              exportBoundaryProfiles,
-              null,
-              physicalExportPolicy,
-              origin,
-            ),
-            layerId,
-            ' · sidewalls',
-            null,
-            origin,
-          );
+          exportWalls(parts.slice(offset, offset + 256), layerId, null);
           await yieldToUi();
         }
         sidewallIndex++;

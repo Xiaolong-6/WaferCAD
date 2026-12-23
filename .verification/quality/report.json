@@ -4,13 +4,13 @@
   "scope": "full",
   "status": "pass",
   "source": {
-    "digest": "7385debbef38136bca40fd0e0192721d7128bfbc2e9cf925b192a986993527f9",
-    "fileCount": 1316
+    "digest": "cd17baafa0fcf0a3c817ee4bfc992a5f78ee90f189177eb210b189f11f5e7204",
+    "fileCount": 1319
   },
-  "sourceRevision": "d21d1c3a7c5dda0c80692593ce22e9684ec6fdce",
+  "sourceRevision": "7681213fccb4afed2e2608da2d3788a4dbe275c7",
   "planDigest": "9e40e14c41649069d23911dc155328f17e554f0307619aef8493378a2f26b4b3",
   "environment": {
-    "node": "v22.16.0",
+    "node": "v24.24.0",
     "platform": "linux",
     "dependencies": {
       "eslint": "10.11.0",
@@ -18,7 +18,7 @@
       "three": "0.179.1"
     }
   },
-  "startedAt": "2026-11-09T12:00:49.748Z",
+  "startedAt": "2026-12-23T09:08:59.642Z",
   "checks": [
     {
       "id": "lint",
@@ -30,8 +30,8 @@
       "status": "pass",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 5926,
-      "logDigest": "7e083cff9d323606d09accd3389828279cc52091b6c62b45c8100c1ced589c7c"
+      "durationMs": 16301,
+      "logDigest": "ea6194fe493aea8b3f8a07f12a970bb6b7d814931f0b3b4c91928d4b773c92e4"
     },
     {
       "id": "format",
@@ -43,8 +43,8 @@
       "status": "pass",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 16032,
-      "logDigest": "1230617af071df8c1efeb12bcd6d41c3aa159e1cd0841cc546fbae4c8c56f867"
+      "durationMs": 47373,
+      "logDigest": "5de0c044e0695c98bc73ca0bf4ec7567e97cc3fb34421695a6e8a4261ad79247"
     },
     {
       "id": "docs",
@@ -56,8 +56,8 @@
       "status": "pass",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 411,
-      "logDigest": "c902c0553932773a3c929d6d431fcd1b8906cc08949e1f07f45686228e7d320b"
+      "durationMs": 4567,
+      "logDigest": "72a509b4a688b668dd903323232756950c2e078853c2a06b9bc4872fcd77e998"
     },
     {
       "id": "node",
@@ -68,10 +68,10 @@
       "status": "pass",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 223759,
-      "logDigest": "92d318d398f96951260e56cee23b724a2106251a97dc82cd16e0b29694e5a0d9"
+      "durationMs": 420468,
+      "logDigest": "9d4f845295494ed4681309c278c1ba01ed3880961afdf13e4a7b398a50e7a9b7"
     }
   ],
-  "finishedAt": "2026-11-09T12:04:55.879Z",
-  "transcriptDigest": "69386ee3579e368a9986781aebaaf9abd66d256738826befb7d0893ff67952ce"
+  "finishedAt": "2026-12-23T09:17:08.365Z",
+  "transcriptDigest": "45a2f0d68611682001e1921cc78364a6ef3f0a3902a37b55a2904952dc6126ae"
 }

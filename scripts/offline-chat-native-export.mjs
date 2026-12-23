@@ -80,7 +80,7 @@ export async function exportNativeModel({ projectPath, output, withThree = false
       width: item.kind === 'path' ? item.width * Math.abs(Number(transform.scale) || 1) : 0,
     }));
   const maskRoi = project.maskRoi
-    ? maskRoiWorldGeometry(project.maskRoi, sourceMode === 'file' ? transform : {}, 96)
+    ? maskRoiWorldGeometry(project.maskRoi, sourceMode === 'file' ? transform : {})
     : null;
   const result = {
     schema: 'wafercad-chat-native-geometry-v1',

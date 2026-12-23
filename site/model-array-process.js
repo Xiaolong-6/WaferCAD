@@ -22,6 +22,9 @@ export function applyArrayOperation(model, params, apply) {
     maskBoundsCache = new WeakMap();
   const lateral =
     params.growth === 'conformal' || ['isotropic', 'undercut'].includes(params.etchProfile);
+  // Lift-off must see the retained stack immediately across a cell seam.
+  // The neighboring strip is used for the bridge check and cropped before commit.
+  const checkNeighbors = lateral || params.type === 'liftoff';
   const radius = lateral ? Math.max(0, Number(params.thickness) || 0) : 0;
   const reach = ['isotropic', 'undercut'].includes(params.etchProfile) ? radius : 0;
   const areaBounds = geometryBounds(area);
@@ -81,6 +84,7 @@ export function applyArrayOperation(model, params, apply) {
     if (!boundsOverlap(part.bounds, bounds)) continue;
     const worldDomain = translateGeometry(part.model.boundary, part.x, part.y);
     if (!reach && !intersection(area, worldDomain).length) continue;
+    const neighbors = checkNeighbors ? neighborhood(model, part, radius) : [part];
     if (reach) {
       const b = part.bounds,
         query = rectangleGeometry({
@@ -89,13 +93,12 @@ export function applyArrayOperation(model, params, apply) {
           maxX: b.maxX + reach,
           maxY: b.maxY + reach,
         });
-      const seeds = localGeometry(area, part, query, maskBoundsCache);
+      const seeds = localGeometry(area, part, query, maskBoundsCache, neighbors);
       if (!intersection(bufferMulti(seeds, reach, 20), part.model.boundary).length) continue;
     }
-    const neighbors = lateral ? neighborhood(model, part, radius) : [part];
     const margin = radius * 2 + 0.001,
       b = geometryBounds(part.model.boundary);
-    const clipBounds = lateral
+    const clipBounds = checkNeighbors
       ? {
           minX: b.minX - margin,
           minY: b.minY - margin,
@@ -103,13 +106,13 @@ export function applyArrayOperation(model, params, apply) {
           maxY: b.maxY + margin,
         }
       : null;
-    const localDomain = lateral
+    const localDomain = checkNeighbors
       ? intersection(
           model.boundary,
           translateGeometry(rectangleGeometry(clipBounds), part.x, part.y),
         )
       : worldDomain;
-    const localArea = localGeometry(area, part, localDomain, maskBoundsCache);
+    const localArea = localGeometry(area, part, localDomain, maskBoundsCache, neighbors);
     // Sparse file-Mask queries may select none of a background cell.
     // Avoid constructing or caching any Kernel working set for that cell.
     if (!localArea.length) continue;
@@ -129,6 +132,9 @@ export function applyArrayOperation(model, params, apply) {
         area: localArea,
         ...(transferPlane === undefined ? {} : { arrayTransferPlane: transferPlane }),
       });
+      if (params.type === 'liftoff' && !result?.changed && /bridging/.test(result?.error)) {
+        return result;
+      }
       if (!result?.changed && result?.error && !NO_CHANGE.test(result.error))
         throw new Error(result.error);
       const leaf = result?.changed ? cropContext(context, part.model.boundary) : null;

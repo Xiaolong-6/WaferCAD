@@ -73,6 +73,7 @@ export function createHistoryMutationController({
       mode,
       originalLabel,
       downstreamCount,
+      maskContext: structuredClone(pendingEdit.maskContext),
     };
   }
 
@@ -107,6 +108,7 @@ export function createHistoryMutationController({
       mode: null,
       originalLabel:
         node.displayLabel || node.operation?.label || node.operation?.kind || 'Process step',
+      maskContext: node.operation.replay?.maskContext || node.operation.maskContext,
       downstreamCount: context.downstreamCount,
       downstreamReplayable: context.downstreamReplayable,
       canReplaceCurrentVariant: context.canReplaceCurrentVariant,

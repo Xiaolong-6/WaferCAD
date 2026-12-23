@@ -147,7 +147,7 @@ export async function run(settings) {
     }));
     const roiTransform = maskSource === 'file' ? transform : { x: 0, y: 0, scale: 1, rotation: 0 };
     const roiGeometry = project.maskRoi
-      ? maskRoiWorldGeometry(project.maskRoi, roiTransform, 96)
+      ? maskRoiWorldGeometry(project.maskRoi, roiTransform)
       : null;
     const activeFace = settings['--face'] || project.activeFace || 'front';
     const opacity =

@@ -263,3 +263,35 @@ test('same color does not erase distinct materials, holes or separated islands',
   assert.equal(contours.length, 2);
   assert.equal(contours[0].polys.length, 2);
 });
+
+test('wafer-length sections preserve narrow material and annotation intervals in either direction', async () => {
+  const { applyOperation } = await import('../model.js');
+  const { implantSectionBands, electricalRegionSectionBands } =
+    await import('../model-view-geometry.js');
+  for (const [width, stripe] of [
+    [100000, 0.005],
+    [300000, 0.02],
+  ]) {
+    const model = createModel({ shape: 'rect', width, height: width, thickness: 10 });
+    const area = rectMulti(stripe, 1);
+    const film = applyOperation(model, { type: 'add', area, thickness: 0.1 });
+    for (const type of ['implant', 'electrical']) {
+      assert.equal(applyOperation(model, { type, area, thickness: 0.02 }).changed, true);
+    }
+    for (const span of [10, width - 2, 2 - width]) {
+      const a = [-span / 2, 0],
+        b = [span / 2, 0];
+      const groups = [
+        sectionSlices(model, a, b).filter((s) => s.layerId === film.layerId),
+        implantSectionBands(model, a, b),
+        electricalRegionSectionBands(model, a, b),
+      ];
+      for (const intervals of groups) {
+        assert.equal(intervals.length, 1);
+        const [{ t0, t1 }] = intervals;
+        assert.ok(Math.abs((t1 - t0) * Math.abs(span) - stripe) < 1e-9);
+      }
+      assert.ok(sectionContours(model, a, b).some((c) => c.layerId === film.layerId));
+    }
+  }
+});

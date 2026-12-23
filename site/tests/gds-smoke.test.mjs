@@ -89,6 +89,7 @@ test('GDS demo and physical-unit parsing smoke', () => {
     ),
     gdsRecord(0x11, 0x00),
     gdsRecord(0x07, 0x00),
+    gdsRecord(0x04, 0x00),
   ]);
   const parsed = parseGDS(gdsBytes.buffer),
     flat = flattenGDS(parsed, 'TOP');

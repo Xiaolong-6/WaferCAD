@@ -1,3 +1,5 @@
+import { normalizeSectionViewport } from './section-view-viewport.js';
+
 const VIEW_DISPLAY_KEYS = [
   'xyUnit',
   'structurePalette',
@@ -9,6 +11,7 @@ const VIEW_DISPLAY_KEYS = [
   'threeFastMode',
   'threeCamera',
   'sectionScaleMode',
+  'sectionViewport',
   'sectionShowBorders',
   'sectionCollapse',
   'sectionDetailRoi',
@@ -28,6 +31,7 @@ function layoutIdentity(layout) {
     combos: layout?.combos || null,
     hierarchy: layout?.hierarchy || null,
     units: layout?.units || null,
+    maskPresentation: layout?.maskPresentation || null,
   };
 }
 
@@ -73,7 +77,8 @@ export function workspaceStructuralIdentityEqual(left, right) {
     a.bounds === b.bounds &&
     a.combos === b.combos &&
     a.hierarchy === b.hierarchy &&
-    a.units === b.units,
+    a.units === b.units &&
+    a.maskPresentation === b.maskPresentation,
   );
 }
 
@@ -130,7 +135,10 @@ export function applyWorkspaceViewState(project, viewState) {
     project.display = project.display && typeof project.display === 'object' ? project.display : {};
     for (const key of VIEW_DISPLAY_KEYS) {
       if (Object.hasOwn(viewState.display, key))
-        project.display[key] = clone(viewState.display[key]);
+        project.display[key] =
+          key === 'sectionViewport'
+            ? normalizeSectionViewport(viewState.display[key])
+            : clone(viewState.display[key]);
     }
   }
   return true;

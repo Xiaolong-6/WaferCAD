@@ -92,7 +92,7 @@ test('absolute-Z resist apertures shadow Direct and preserve native material geo
   assert.equal(materialAt(m, [1, 0], result.layerId), false);
 });
 
-test('material-step silhouette converges when height sampling is refined', () => {
+test('material-step silhouette is independent of aperture sampling resolution', () => {
   const m = base();
   applyOperation(m, { type: 'add', name: 'Step', thickness: 1, area: rectMulti(4, 8, 2, 0) });
   const coarse = directIncidenceArea(m, m.boundary, incidence(45, 0, { heightStepUm: 0.2 }));
@@ -267,4 +267,31 @@ test('fixed-angle Direct checks the incoming dose height, not only the old mater
     incidence: beam,
   });
   assert.equal(accepted.changed, true);
+});
+
+test('an oblique dose cannot penetrate between sampled heights of a narrow bar', async () => {
+  const { geometryArea } = await import('../model.js');
+  for (const direction of [1, -1]) {
+    const m = createModel({ shape: 'rect', width: 20, height: 20, thickness: 10 });
+    const bar = rectMulti(0.05, 20, 0.025 * direction);
+    assert.equal(applyOperation(m, { type: 'add', area: bar, thickness: 1 }).changed, true);
+    const distance = Math.tan((80 * Math.PI) / 180);
+    const shadow = rectMulti(distance, 20, (-distance * direction) / 2);
+    for (const step of [undefined, 0.005, 0.0025]) {
+      const model = structuredClone(m);
+      const result = applyOperation(model, {
+        type: 'add',
+        growth: 'direct',
+        thickness: 0.01,
+        area: model.boundary,
+        incidence: { tiltDeg: 80, azimuthDeg: direction > 0 ? 0 : 180, heightStepUm: step },
+      });
+      assert.equal(result.changed, true, result.error);
+      const metal = model.regions.filter((r) => r.stack.some((s) => s.layerId === result.layerId));
+      const leakage = metal.reduce((sum, r) => sum + geometryArea(intersection(r.geom, shadow)), 0);
+      assert.ok(leakage <= 0.002, 'At most one 0.1 nm quantization step over the 20 µm bar');
+      assert.ok(materialAt(model, [-6 * direction, 0], result.layerId));
+      assert.ok(materialAt(model, [0.025 * direction, 0], result.layerId));
+    }
+  }
 });

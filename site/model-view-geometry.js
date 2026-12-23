@@ -12,6 +12,7 @@ import {
   intersection,
   isEmpty,
   lineIntervalsInMulti,
+  lineParameterTolerance,
   multiBounds,
   cloneGeom,
   unionGeometries,
@@ -376,6 +377,7 @@ function annotationSolids(fragments) {
 }
 
 function annotationSectionBands(fragments, a, b) {
+  const tolerance = lineParameterTolerance(a, b);
   const grouped = new Map();
   for (const fragment of fragments) {
     const key = JSON.stringify([
@@ -412,7 +414,7 @@ function annotationSectionBands(fragments, a, b) {
       // Host-region partitions are bookkeeping seams. If they describe the same
       // annotation volume and touch in Section, keep one continuous band so the
       // Border renderer cannot expose an internal dashed vertical edge.
-      if (band.t0 <= current.t1 + 1e-9) {
+      if (band.t0 <= current.t1 + tolerance) {
         current.t1 = Math.max(current.t1, band.t1);
         current.surfaceExposed = Boolean(current.surfaceExposed && band.surfaceExposed);
         continue;

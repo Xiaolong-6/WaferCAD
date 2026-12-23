@@ -223,8 +223,8 @@ test('physical Recovery commit abort restores Model, Snapshot and History graph 
       ].includes(value),
     ),
     [
-      'pre-restore-checkpoint',
       'load-recovery-point',
+      'pre-restore-checkpoint',
       'load-model',
       'attempt-storage-commit',
       'load-model',

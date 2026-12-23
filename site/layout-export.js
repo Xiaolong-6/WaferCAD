@@ -1,12 +1,8 @@
+import { maskExportCellSelected } from './mask-cell-scope.js';
+import { maskPathGeometry } from './mask-path.js';
 import { drawMaskGeometry } from './draw-mask-geometry.js';
 import { maskLocalToWorld, maskRoiWorldGeometry } from './mask-roi-geometry.js';
-import {
-  bufferPolyline,
-  intersection,
-  isEmpty,
-  pointInMulti,
-  rectMulti,
-} from './vector-geometry.js';
+import { intersection, isEmpty, pointInMulti, rectMulti } from './vector-geometry.js';
 
 const DBU_TARGET_MICRON = 0.0001;
 const GDS_COORD_LIMIT = 2_000_000_000;
@@ -230,7 +226,7 @@ export function collectMaskExportElements({
             rotation: Number(maskTransform?.rotation) || 0,
           }
         : { x: 0, y: 0, scale: 1, rotation: 0 },
-    roi = maskRoi ? maskRoiWorldGeometry(maskRoi, transform, 160) : null,
+    roi = maskRoi ? maskRoiWorldGeometry(maskRoi, transform) : null,
     cells = selectedCells instanceof Set ? selectedCells : new Set(selectedCells || []),
     layers =
       selectedLayerKeys instanceof Set ? selectedLayerKeys : new Set(selectedLayerKeys || []),
@@ -245,9 +241,8 @@ export function collectMaskExportElements({
 
   const point = (value) => maskLocalToWorld(value, transform),
     accepts = (element) => {
-      const cell = element.sourceCell || layout?.root || 'ROOT';
       return (
-        (!cells.size || cells.has(cell)) &&
+        (!cells.size || maskExportCellSelected(element, cells, layout?.root)) &&
         (!layers.size || layers.has(layerKey(element.layer, element.datatype)))
       );
     };
@@ -267,9 +262,17 @@ export function collectMaskExportElements({
     if (element.kind === 'path' && Number(element.width) > 0) {
       const width = Math.abs(Number(element.width) * transform.scale);
       if (!roi) {
-        out.push({ kind: 'path', layer, datatype, width, points });
+        out.push({
+          kind: 'path',
+          layer,
+          datatype,
+          width,
+          points,
+          pathType: element.pathType ?? 1,
+          absoluteWidth: element.absoluteWidth === true,
+        });
       } else {
-        const geometry = intersection(bufferPolyline(points, width / 2, 28, false), roi);
+        const geometry = intersection(maskPathGeometry(points, width, element.pathType), roi);
         out.push(...polygonElementsFromGeometry(geometry, layer, datatype));
       }
     }
@@ -282,12 +285,20 @@ export function collectMaskExportElements({
       datatype = Number(element.datatype) || 0,
       width = Math.abs(Number(element.width) || 0) * Math.abs(transform.scale);
     if (width > 0 && roi) {
-      const geometry = intersection(bufferPolyline(points, width / 2, 28, false), roi);
+      const geometry = intersection(maskPathGeometry(points, width, element.pathType), roi);
       out.push(...polygonElementsFromGeometry(geometry, layer, datatype));
       continue;
     }
     for (const clipped of roi ? clipPolyline(points, roi) : [points]) {
-      out.push({ kind: 'path', layer, datatype, width, points: clipped });
+      out.push({
+        kind: 'path',
+        layer,
+        datatype,
+        width,
+        points: clipped,
+        pathType: element.pathType ?? 1,
+        absoluteWidth: element.absoluteWidth === true,
+      });
     }
   }
 
@@ -344,6 +355,11 @@ function quantizeElements(elements, dbuMicron) {
       }
     } else if (points.length < 2) {
       throw new Error(`Mask export path collapses at the selected ${dbuMicron} µm database unit.`);
+    }
+    if (element.kind === 'path' && Number(element.width) > 0 && !quantize(element.width)) {
+      throw Error(
+        `Mask export path width collapses at the selected ${dbuMicron} µm database unit.`,
+      );
     }
     const layer = Number(element.layer),
       datatype = Number(element.datatype);
@@ -486,7 +502,8 @@ export function serializeGDS(
         gdsRecord(0x09, 0x00),
         gdsRecord(0x0d, 0x02, gdsInt16([element.layer])),
         gdsRecord(0x0e, 0x02, gdsInt16([element.datatype])),
-        gdsRecord(0x0f, 0x03, gdsInt32([element.width])),
+        gdsRecord(0x21, 0x02, gdsInt16([element.pathType ?? 0])),
+        gdsRecord(0x0f, 0x03, gdsInt32([element.absoluteWidth ? -element.width : element.width])),
         gdsRecord(0x10, 0x03, gdsInt32(element.points.flat())),
         gdsRecord(0x11, 0x00),
       );
@@ -551,8 +568,15 @@ function oasisPointList(points, closed) {
 export function serializeOASIS(elements, { cellName = 'WAFERCAD_EXPORT' } = {}) {
   // OASIS PATH stores half-width as an integer. A half-size base DBU keeps
   // 0.1 nm full-width increments exactly representable.
-  const dbuMicron = chooseDbuMicron(elements, DBU_TARGET_MICRON / 2, OAS_COORD_LIMIT),
-    quantized = quantizeElements(elements, dbuMicron),
+  // OASIS PATH has square extensions only. Preserve round ends by
+  // emitting the same physical polygons used by Process and SVG.
+  const source = elements.flatMap((e) =>
+    e.kind === 'path' && e.pathType === 1 && e.width > 0
+      ? polygonElementsFromGeometry(maskPathGeometry(e.points, e.width, 1), e.layer, e.datatype)
+      : [e],
+  );
+  const dbuMicron = chooseDbuMicron(source, DBU_TARGET_MICRON / 2, OAS_COORD_LIMIT),
+    quantized = quantizeElements(source, dbuMicron),
     parts = [
       new TextEncoder().encode('%SEMI-OASIS\r\n'),
       oasisUint(1),
@@ -579,10 +603,11 @@ export function serializeOASIS(elements, { cellName = 'WAFERCAD_EXPORT' } = {}) 
     } else {
       parts.push(
         oasisUint(22),
-        Uint8Array.of(0x7b),
+        Uint8Array.of(0xfb),
         oasisUint(element.layer),
         oasisUint(element.datatype),
         oasisUint(Math.max(0, Math.round(element.width / 2))),
+        Uint8Array.of(element.pathType === 2 ? 0x0a : 0x05),
         oasisPointList(element.points, false),
         oasisSint(first[0]),
         oasisSint(first[1]),

@@ -769,3 +769,86 @@ test('native array local Draw Mask is repeated without touching background sites
     assert.equal(pointInMulti([3, 0], result), true);
   }
 });
+
+test('Lift-off across a continuous bridge fails atomically even at an exact instance seam', () => {
+  for (const face of ['front', 'back']) {
+    const model = twoSites();
+    const pmma = applyOperation(model, {
+      type: 'add',
+      name: 'PMMA',
+      face,
+      thickness: 0.2,
+      area: model.boundary,
+    });
+    assert.equal(pmma.changed, true);
+    const cr = applyOperation(model, {
+      type: 'add',
+      name: 'Cr',
+      face,
+      thickness: 0.03,
+      area: model.boundary,
+    });
+    assert.equal(cr.changed, true);
+    const before = cloneModel(model);
+    const params = {
+      type: 'liftoff',
+      face,
+      sacrificialLayerId: pmma.layerId,
+      area: rectMulti(10, 10, -5),
+    };
+    const plain = resolveArrayModel(model);
+    const expected = applyAdvancedProcessOperation(plain, params, params.area, modelApi, vector);
+    assert.equal(expected.changed, false);
+    assert.match(expected.error, /bridging/);
+    const result = applyLiftOffViaWorker(model, params);
+    assert.deepEqual(result, expected);
+    assert.deepEqual(model, before);
+    assert.equal(applyLiftOffViaWorker(model, { ...params, area: model.boundary }).changed, true);
+    validateProcessModel(model);
+  }
+});
+
+test('repeated Draw release sees seeds in adjacent devices including across a background seam', async () => {
+  const { attachArrayMaskQuery } = await import('../mask-instance-index.js');
+  for (const background of [false, true]) {
+    const model = twoSites();
+    if (background) model.array.instances[1].role = 'background';
+    const film = applyOperation(model, {
+      type: 'add',
+      name: 'Oxide',
+      thickness: 0.2,
+      area: model.boundary,
+    });
+    assert.equal(film.changed, true);
+    const plain = resolveArrayModel(model);
+    const seeds = [rectMulti(0.2, 2, -0.3)];
+    if (!background) seeds.push(rectMulti(0.2, 2, 9.7));
+    const params = {
+      type: 'etch',
+      etchProfile: 'undercut',
+      etchTargetLayerIds: [film.layerId],
+      thickness: 1,
+    };
+    const area = attachArrayMaskQuery(structuredClone(model.boundary), {
+      mode: 'mask',
+      boundary: model.boundary,
+      templateGeometry: rectMulti(0.2, 2, 4.7),
+    });
+    assert.equal(
+      applyAdvancedProcessOperation(plain, params, vector.unionGeometries(seeds), modelApi, vector)
+        .changed,
+      true,
+    );
+    const result = applyArrayOperation(model, { ...params, area }, (leaf, p) =>
+      applyAdvancedProcessOperation(leaf, p, p.area, modelApi, vector),
+    );
+    assert.equal(result.changed, true, result.error);
+    validateProcessModel(model);
+    const expanded = resolveArrayModel(model);
+    for (const x of [-0.5, 0.5, 1.5, 9.5]) {
+      assert.deepEqual(physicalAt(expanded, [x, 0]), physicalAt(plain, [x, 0]));
+    }
+    assert.equal(physicalAt(expanded, [0.5, 0]).length, 1);
+    assert.equal(physicalAt(expanded, [1.5, 0]).length, 2);
+  }
+});

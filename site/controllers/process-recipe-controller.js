@@ -2,6 +2,7 @@ import {
   normalizeProcessRecipe,
   parseProcessRecipeSource,
   recipeLengthUm,
+  recordedRecipeMask,
   recipeStepLabel,
   recipeStepSummary,
   recipeTemplate,
@@ -1720,14 +1721,14 @@ export function createProcessRecipeController({
     }
   }
 
-  function stepFromManualOperation(operation) {
+  function stepFromManualOperation(operation, drawMask) {
     const replay = operation?.replay?.version === 1 ? operation.replay : null;
     if (!replay) return null;
     const p = replay.params || {},
       common = {
         face: operation.face || p.face || 'front',
         area: replay.areaMode || operation.areaMode || 'full',
-        mask: clone(replay.maskContext || operation.maskContext || null),
+        mask: recordedRecipeMask(operation, drawMask),
       };
     let source = null;
     if (operation.kind === 'add') {
@@ -1825,9 +1826,9 @@ export function createProcessRecipeController({
     return step;
   }
 
-  function recordManualOperation(operation) {
+  function recordManualOperation(operation, drawMask) {
     if (running || !recordManual) return false;
-    const step = stepFromManualOperation(operation);
+    const step = stepFromManualOperation(operation, drawMask);
     if (!step) return false;
     const next = clone(recipe);
     next.steps.push(step);
